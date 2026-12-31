@@ -27,6 +27,35 @@ public interface ExamAttemptRepository extends JpaRepository<ExamAttempt, String
 
     List<ExamAttempt> findByExamId(String examId);
 
+    @Query("""
+            select a.id from ExamAttempt a where a.examId = :exam and a.voided = false
+              and a.attemptStatus in ('inProgress','submitting','completed') and
+              (not exists (select 1 from ExamPaperItem p where p.examAttemptId = a.id)
+               or (:expected > 0 and (select count(p.id) from ExamPaperItem p where p.examAttemptId = a.id) <> :expected)
+               or (a.attemptStatus = 'completed' and not exists
+                   (select 1 from ExamResult r where r.examAttemptId = a.id and r.officialValid = true))
+               or (a.attemptStatus = 'inProgress' and exists
+                   (select 1 from ExamResult r where r.examAttemptId = a.id))
+               or (a.attemptStatus in ('inProgress','submitting') and exists
+                   (select 1 from ExamAttempt other where other.examId = a.examId and other.employeeId = a.employeeId
+                    and other.id <> a.id and other.voided = false and other.attemptStatus in ('inProgress','submitting'))))
+            """)
+    List<String> inconsistentIds(@Param("exam") String exam, @Param("expected") int expected);
+
+    @Query("""
+            select a.id from ExamAttempt a where a.examId = :exam and
+            (a.attentionFlag = true or (a.voided = false and
+               ((a.attemptStatus = 'submitting' and coalesce(a.submittedAt, a.updatedAt) <= :cutoff)
+                or (a.attemptStatus = 'inProgress' and a.expiresAt <= :cutoff))))
+            """)
+    List<String> attentionIds(@Param("exam") String exam, @Param("cutoff") Instant cutoff);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    List<ExamAttempt> findLockedByExamIdAndAttentionFlagTrueOrderByIdAsc(String id);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    List<ExamAttempt> findLockedByIdInOrderByIdAsc(java.util.Collection<String> ids);
+
     boolean existsByExamIdAndReviewDisclosedAtIsNotNull(String examId);
 
     @Modifying

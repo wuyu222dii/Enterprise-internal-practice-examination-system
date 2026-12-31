@@ -13,6 +13,7 @@ import ExamWizardPage from './pages/ExamWizardPage'
 import ExamsPage from './pages/ExamsPage'
 import ImportPage from './pages/ImportPage'
 import ImportTasksPage from './pages/ImportTasksPage'
+import LearningPage from './pages/LearningPage'
 import LoginPage from './pages/LoginPage'
 import MonitorPage from './pages/MonitorPage'
 import QuestionBanksPage from './pages/QuestionBanksPage'
@@ -98,6 +99,7 @@ export default function App() {
           <Route path="exams/:examId/attempts/:attemptId" element={<AttemptDetailPage />} />
           <Route path="monitor" element={<MonitorPage />} />
           <Route path="scores" element={<ScoresPage />} />
+          <Route path="learning" element={<LearningPage />} />
           <Route path="audit" element={<AuditPage />} />
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />

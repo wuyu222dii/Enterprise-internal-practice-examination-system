@@ -22,6 +22,7 @@ import com.examsystem.modules.question.repository.QuestionBankRepository;
 import com.examsystem.modules.question.repository.QuestionRepository;
 import com.examsystem.modules.question.repository.QuestionVersionRepository;
 import com.examsystem.security.SecurityUtils;
+import com.examsystem.modules.scoring.ScoringService;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
@@ -189,13 +190,24 @@ public class QuestionService {
         knowledgePointRepository.save(kp);
     }
 
-    public PageDto<Map<String, Object>> listQuestions(String bankId, int page, int pageSize) {
+    public PageDto<Map<String, Object>> listQuestions(String bankId, String keyword, String categoryId, int page, int pageSize) {
         SecurityUtils.requireAdmin();
-        Page<Question> result = questionRepository.findByQuestionBankId(bankId, PageRequest.of(page - 1, pageSize));
-        Map<String, String> latestVersionIds = loadLatestVersionIds(result.getContent());
-        List<Map<String, Object>> items = result.getContent().stream()
-                .map(q -> questionToDto(q, latestVersionIds.get(q.getId())))
-                .toList();
+        if (page < 1 || pageSize < 1 || pageSize > 100) throw invalid("页码或每页数量不正确");
+        Page<Question> result = questionRepository.search(bankId, Objects.toString(keyword, "").strip(),
+                Objects.toString(categoryId, "").strip(), PageRequest.of(page - 1, pageSize));
+        Map<String, QuestionVersion> latest = new HashMap<>();
+        if (result.hasContent()) {
+            var ids = result.getContent().stream().map(Question::getId).toList();
+            questionVersionRepository.findLatestByQuestionIds(ids).forEach(v -> latest.put(v.getQuestionId(), v));
+        }
+        List<Map<String, Object>> items = result.getContent().stream().map(q -> {
+            var v = latest.get(q.getId());
+            var dto = questionToDto(q, v == null ? null : v.getId());
+            if (v != null) dto.put("currentVersion", Map.of("id", v.getId(), "versionNo", v.getVersionNo(),
+                    "type", v.getType(), "difficulty", v.getDifficulty(), "stem", v.getStem(),
+                    "defaultScore", v.getDefaultScore(), "status", v.getStatus()));
+            return dto;
+        }).toList();
         return new PageDto<>(items, result.getTotalElements(), page, pageSize);
     }
 
@@ -556,7 +568,20 @@ public class QuestionService {
         version.setType(input.type());
         version.setStem(input.stem());
         version.setOptionsJson(JsonHelper.toJson(input.options() != null ? input.options() : List.of()));
-        version.setStandardAnswer(JsonHelper.toJson(input.standardAnswer()));
+        List<String> answers = input.standardAnswer();
+        if ("essay".equals(input.type())) {
+            if (input.options() != null && !input.options().isEmpty()) throw invalid("解答题不能包含选项");
+            Map<String, String> distinct = new java.util.LinkedHashMap<>();
+            for (String answer : answers) {
+                String key = ScoringService.normalizeEssay(answer);
+                if (key.isEmpty()) throw invalid("参考答案不能为空");
+                distinct.putIfAbsent(key, answer.strip());
+            }
+            if (distinct.isEmpty()) throw invalid("请填写参考答案");
+            answers = List.copyOf(distinct.values());
+            version.setEssayAlternatives(true);
+        }
+        version.setStandardAnswer(JsonHelper.toJson(answers));
         version.setExplanation(input.explanation());
         version.setDifficulty(input.difficulty() != null ? input.difficulty() : "medium");
         version.setDefaultScore(input.defaultScore() != null ? input.defaultScore() : java.math.BigDecimal.ONE);
@@ -599,18 +624,6 @@ public class QuestionService {
         dto.put("categoryId", kp.getCategoryId());
         dto.put("name", kp.getName());
         return dto;
-    }
-
-    private Map<String, String> loadLatestVersionIds(List<Question> questions) {
-        if (questions.isEmpty()) {
-            return Map.of();
-        }
-        List<String> questionIds = questions.stream().map(Question::getId).toList();
-        Map<String, String> latest = new HashMap<>();
-        for (QuestionVersion version : questionVersionRepository.findLatestByQuestionIds(questionIds)) {
-            latest.put(version.getQuestionId(), version.getId());
-        }
-        return latest;
     }
 
     private Map<String, Object> questionToDto(Question q) {

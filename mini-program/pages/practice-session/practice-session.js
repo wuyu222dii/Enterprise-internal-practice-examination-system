@@ -149,7 +149,9 @@ Page({
         if (res.statusCode === 200 && res.data?.data) {
           const fb = res.data.data
           if (Array.isArray(fb.standardAnswer)) {
-            fb.standardAnswerText = fb.standardAnswer.join(', ')
+            fb.standardAnswerText = this.isEssay(currentItem.type) && fb.standardAnswer.length > 1
+              ? '（任一即可）\n' + fb.standardAnswer.join('\n或　')
+              : fb.standardAnswer.join(', ')
           }
           this.applySelection(this.data.selectedKeys, fb)
         } else {

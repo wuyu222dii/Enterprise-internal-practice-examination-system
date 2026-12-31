@@ -16,6 +16,7 @@
       <text class="card-meta" aria-role="link">查看详情 ›</text>
     </view>
     <view class="card-title">{{item.title}}</view>
+    <view class="notice" wx:if="{{item.reminder}}">{{item.reminder}}</view>
     <view class="card-meta" wx:if="{{item.timeLabel}}">{{item.timeLabel}}</view>
     <view class="card-meta" wx:if="{{item.statusHint}}">{{item.statusHint}}</view>
     <view class="domain-row">

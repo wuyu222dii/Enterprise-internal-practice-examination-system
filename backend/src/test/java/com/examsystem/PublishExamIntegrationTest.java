@@ -281,4 +281,80 @@ class PublishExamIntegrationTest {
         assertThat(stems).anyMatch(stem -> stem.contains("演示题 10"));
         assertThat(items.get(0).path("score").asDouble()).isEqualTo(2.0);
     }
+
+    @Test
+    void associatedMakeupRequiresConfirmationForDisclosedPaperAndCountsEachEmployeeOnce() throws Exception {
+        String admin = TestAuthHelper.loginAdmin(mockMvc, objectMapper);
+        String employee = TestAuthHelper.loginAdminForExamClient(mockMvc, objectMapper);
+        String token = "Bearer " + admin;
+        String root = TestExamHelper.createAndPublishExam(mockMvc, objectMapper, admin, "关联考试",
+                List.of(TestExamHelper.ruleLine("qb_demo", "singleChoice", 2)), 1, "{\"showExplanation\":true}");
+        String path = "/admin/exams/" + root;
+        String attempt = TestExamHelper.startAttempt(mockMvc, objectMapper, employee, root);
+        var delayed = attempts.findById(attempt).orElseThrow();
+        delayed.setExpiresAt(Instant.now().minusSeconds(61));
+        attempts.save(delayed);
+        mockMvc.perform(get(path + "/monitor").header("Authorization", token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.attentionAttempts[0].attemptId").value(attempt));
+        submitAndClose(employee, attempt, root);
+        assertThat(attempts.findById(attempt).orElseThrow().isAttentionFlag()).isFalse();
+        mockMvc.perform(get("/attempts/" + attempt + "/result").header("Authorization", "Bearer " + employee))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.items.length()").value(2));
+        mockMvc.perform(get(path + "/analysis").header("Authorization", token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.questions[0].unanswered").value(1));
+        mockMvc.perform(post(path + "/attempts/" + attempt + "/void").header("Authorization", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"employeeVisibleReason\":\"请参加新场次\",\"internalReason\":\"测试作废\"}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(get(path + "/coverage").header("Authorization", token))
+                .andExpect(jsonPath("$.data.employees[0].status").value("无有效成绩"));
+        mockMvc.perform(get("/exams/" + root).header("Authorization", "Bearer " + employee))
+                .andExpect(jsonPath("$.data.reviewAvailable").value(false))
+                .andExpect(jsonPath("$.data.participationStatus").value("已参加无有效交卷"));
+        String copy = mockMvc.perform(post(path + "/copy").header("Authorization", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"makeup\":true,\"employeeIds\":[\"emp_admin\"]}"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        String makeup = objectMapper.readTree(copy).path("data").path("id").asText();
+        String draft = "/admin/exams/" + makeup;
+        mockMvc.perform(put(draft + "/wizard/basic").header("Authorization", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"openStartAt":"%s","stopAttemptAt":"%s"}
+                                """.formatted(Instant.now().minusSeconds(60), Instant.now().plusSeconds(7200))))
+                .andExpect(status().isOk());
+        mockMvc.perform(post(draft + "/preflight").header("Authorization", token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.reusedQuestions.length()").value(2));
+        var consent = objectMapper.createObjectNode().put("reuseConfirmed", true).put("reuseReason", "获准复用");
+        var preview = mockMvc.perform(post(draft + "/preflight").header("Authorization", token)
+                        .contentType(MediaType.APPLICATION_JSON).content(consent.toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.ready").value(true))
+                .andReturn().getResponse().getContentAsString();
+        mockMvc.perform(post(draft + "/publish").header("Authorization", token)
+                        .contentType(MediaType.APPLICATION_JSON).content(consent.put("previewToken", "stale").toString()))
+                .andExpect(status().isConflict());
+        consent.put("previewToken", objectMapper.readTree(preview).path("data").path("previewToken").asText());
+        mockMvc.perform(post(draft + "/publish").header("Authorization", token)
+                        .contentType(MediaType.APPLICATION_JSON).content(consent.toString()))
+                .andExpect(status().isOk());
+        submitAndClose(employee, TestExamHelper.startAttempt(mockMvc, objectMapper, employee, makeup), makeup);
+        mockMvc.perform(get("/exams/" + makeup).header("Authorization", "Bearer " + employee))
+                .andExpect(jsonPath("$.data.isMakeup").value(true))
+                .andExpect(jsonPath("$.data.makeupOf").doesNotExist())
+                .andExpect(jsonPath("$.data.reviewAvailable").value(true));
+        mockMvc.perform(get(path + "/coverage").header("Authorization", token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.rounds.length()").value(2))
+                .andExpect(jsonPath("$.data.assignedCount").value(1)).andExpect(jsonPath("$.data.passedCount").value(1));
+        mockMvc.perform(get(path + "/monitor").header("Authorization", token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.attentionAttempts").isEmpty());
+    }
+
+    private void submitAndClose(String token, String attempt, String examId) throws Exception {
+        mockMvc.perform(post("/attempts/" + attempt + "/submit").header("Authorization", "Bearer " + token)
+                        .header("Idempotency-Key", UUID.randomUUID().toString()))
+                .andExpect(status().isOk());
+        var exam = exams.findById(examId).orElseThrow();
+        exam.setStopAttemptAt(Instant.now().minusSeconds(25));
+        exams.save(exam);
+    }
 }

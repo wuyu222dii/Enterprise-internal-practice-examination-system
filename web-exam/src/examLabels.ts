@@ -1,6 +1,7 @@
 export interface ExamTask {
   id: string
   title: string
+  isMakeup?: boolean
   examCode?: string
   description?: string
   lifecycle: string

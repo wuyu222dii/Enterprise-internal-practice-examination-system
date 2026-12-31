@@ -33,7 +33,8 @@ App({
     wx.removeStorageSync('exam_session')
   },
 
-  logout() {
+  logout(keepDestination = false) {
+    if (!keepDestination) this.globalData.pendingExam = null
     if (this.globalData.token) {
       this.request({ url: this.globalData.apiBase + '/auth/logout', method: 'POST' })
     }
@@ -89,6 +90,11 @@ App({
 
   enter() {
     const step = this.accountStep()
+    const target = this.globalData.pendingExam
+    if (!step && target) {
+      this.globalData.pendingExam = null
+      return wx.reLaunch({ url: '/pages/exam-detail/exam-detail?id=' + encodeURIComponent(target) })
+    }
     wx.reLaunch({ url: step ? '/pages/account/account' : '/pages/home/home' })
   },
 

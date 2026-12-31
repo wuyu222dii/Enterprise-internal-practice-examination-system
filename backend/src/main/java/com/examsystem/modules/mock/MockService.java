@@ -276,15 +276,18 @@ public class MockService {
         if ("terminated".equals(attempt.getStatus())) {
             dto.put("abandoned", true);
             dto.put("terminatedAt", attempt.getTerminatedAt());
-            dto.put("items", buildReviewItems(attempt.getId(), false));
+            dto.put("items", buildReviewItems(attempt.getId(), null));
             return dto;
         }
         MockResult result = resultRepository.findByMockAttemptId(attemptId)
                 .orElseThrow(() -> BusinessException.of(ErrorCode.NOT_FOUND, "结果不存在", 404));
         dto.put("totalScore", result.getTotalScore());
         dto.put("maxScore", result.getMaxScore());
-        dto.put("detail", JsonHelper.parse(result.getDetailJson()));
-        List<Map<String, Object>> review = buildReviewItems(attempt.getId(), true);
+        List<Map<String, Object>> detail = JsonHelper.toMapList(result.getDetailJson());
+        dto.put("detail", detail);
+        Map<String, Boolean> marks = new HashMap<>();
+        for (var row : detail) marks.put((String) row.get("itemId"), (Boolean) row.get("isCorrect"));
+        List<Map<String, Object>> review = buildReviewItems(attempt.getId(), marks);
         dto.put("items", review);
         dto.put("correctCount", review.stream().filter(item -> Boolean.TRUE.equals(item.get("isCorrect"))).count());
         dto.put("wrongCount", review.stream().filter(item -> Boolean.FALSE.equals(item.get("isCorrect"))
@@ -292,7 +295,7 @@ public class MockService {
         return dto;
     }
 
-    private List<Map<String, Object>> buildReviewItems(String attemptId, boolean scored) {
+    private List<Map<String, Object>> buildReviewItems(String attemptId, Map<String, Boolean> marks) {
         List<MockPaperItem> items = paperItemRepository.findByMockAttemptIdOrderByItemOrderAsc(attemptId);
         Map<String, QuestionVersion> versions = questionService.requireVersions(items.stream()
                 .map(MockPaperItem::getQuestionVersionId)
@@ -305,7 +308,6 @@ public class MockService {
         for (MockPaperItem item : items) {
             QuestionVersion version = versions.get(item.getQuestionVersionId());
             List<String> userAnswer = answersByItem.getOrDefault(item.getId(), List.of());
-            boolean correct = !userAnswer.isEmpty() && scoringService.isCorrect(version.getType(), version.getStandardAnswer(), userAnswer);
             Map<String, Object> row = new HashMap<>();
             row.put("itemId", item.getId());
             row.put("order", item.getItemOrder());
@@ -315,7 +317,9 @@ public class MockService {
             row.put("userAnswer", userAnswer);
             row.put("categoryName", version.getCategoryNameSnapshot());
             row.put("knowledgePointName", version.getKnowledgePointNameSnapshot());
-            if (scored) {
+            if (marks != null) {
+                Boolean correct = marks.get(item.getId());
+                if (correct == null) correct = !userAnswer.isEmpty() && scoringService.isCorrect(version, userAnswer);
                 row.put("standardAnswer", JsonHelper.toStringList(version.getStandardAnswer()));
                 row.put("explanation", version.getExplanation());
                 row.put("isCorrect", correct);
@@ -358,7 +362,7 @@ public class MockService {
             max = max.add(item.getScore());
             QuestionVersion version = versions.get(item.getQuestionVersionId());
             List<String> userAnswer = answersByItem.getOrDefault(item.getId(), List.of());
-            boolean correct = !userAnswer.isEmpty() && scoringService.isCorrect(version.getType(), version.getStandardAnswer(), userAnswer);
+            boolean correct = !userAnswer.isEmpty() && scoringService.isCorrect(version, userAnswer);
             if (correct) {
                 total = total.add(item.getScore());
             }

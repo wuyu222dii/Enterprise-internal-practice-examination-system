@@ -16,6 +16,7 @@
       <button class="btn-ghost" bindtap="onOpenRecords" data-tab="exam"><image src="/assets/tab/exam-active.png"/>正式考试</button>
     </view>
     <view class="menu">
+      <navigator class="menu-item" url="/pages/learning-report/learning-report"><text class="menu-title">个人学习报告</text><text class="chevron">›</text></navigator>
       <view class="menu-item" bindtap="onOpenWrongBook" aria-role="button"><text class="menu-title">错题本</text><text class="chevron">›</text></view>
     </view>
     <view class="section-title">账号安全</view>

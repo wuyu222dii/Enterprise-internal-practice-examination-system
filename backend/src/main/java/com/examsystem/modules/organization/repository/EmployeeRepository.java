@@ -28,13 +28,18 @@ public interface EmployeeRepository extends JpaRepository<Employee, String> {
             + "WHERE employee_id = :id AND status = 'pending'", nativeQuery = true)
     int restartPendingRetention(@Param("id") String employeeId);
 
-    @Query("""
-            SELECT e FROM Employee e WHERE e.status = 'active'
-              AND (e.id IN :ids OR e.employeeNo IN :numbers OR e.departmentId IN :departments)
-            ORDER BY e.employeeNo
-            """)
-    List<Employee> findAssignees(@Param("ids") List<String> ids, @Param("numbers") List<String> numbers,
-                                 @Param("departments") List<String> departments, Pageable page);
+    interface Assignee {
+        String getId();
+        String getEmployeeNo();
+        String getDisplayName();
+        String getDepartmentId();
+    }
+
+    // Read only the four roster columns, never employee credentials or phone numbers.
+    List<Assignee> findByStatusOrderByEmployeeNoAsc(String status);
+
+    @Query("select e.id from Employee e where e.status = 'active' and e.id in :ids")
+    java.util.Set<String> activeIds(@Param("ids") List<String> ids);
 
     Optional<Employee> findByEmployeeNo(String employeeNo);
 

@@ -1,11 +1,4 @@
-const LIFECYCLE_LABEL: Record<string, string> = {
-  draft: '草稿',
-  notStarted: '未开始',
-  openForAttempt: '开放作答',
-  closing: '收尾中',
-  ended: '已结束',
-  cancelled: '已取消',
-}
+import { lifecycleLabel } from './api/exams'
 
 const RESULT_LABEL: Record<string, string> = {
   available: '可披露',
@@ -22,11 +15,6 @@ interface DomainInput {
   resultState?: string | null
   resultLocked?: boolean | null
   participationLabel?: string | null
-}
-
-function lifecycleLabel(value?: string | null) {
-  if (!value) return '—'
-  return LIFECYCLE_LABEL[value] ?? value
 }
 
 export function FiveDomainStatus(props: DomainInput) {

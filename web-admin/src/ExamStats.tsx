@@ -27,7 +27,7 @@ export interface ExamStatsData {
   }
 }
 
-function Stats({ values }: { values: Record<string, number | string | null> }) {
+export function Stats({ values }: { values: Record<string, number | string | null> }) {
   return (
     <div className="stat-grid">
       {Object.entries(values).map(([label, value]) => (

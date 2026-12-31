@@ -17,6 +17,8 @@ public class Exam {
     @Column(name = "closed_at") private Instant closedAt;
     @Column(name = "open_start_at") private Instant openStartAt;
     @Column(name = "stop_attempt_at") private Instant stopAttemptAt;
+    @Column(name = "makeup_of", length = 32) private String makeupOf;
+    @Column(name = "preview_token", length = 64) private String previewToken;
     @Column(name = "published_version_id", length = 32) private String publishedVersionId;
     @Column(name = "exam_code", length = 16) private String examCode;
     @Column(name = "result_locked", nullable = false) private boolean resultLocked;
@@ -26,6 +28,10 @@ public class Exam {
     @CreationTimestamp @Column(name = "created_at", nullable = false, updatable = false) private Instant createdAt;
     @UpdateTimestamp @Column(name = "updated_at", nullable = false) private Instant updatedAt;
 
+    public String getMakeupOf() { return makeupOf; }
+    public void setMakeupOf(String makeupOf) { this.makeupOf = makeupOf; }
+    public String getPreviewToken() { return previewToken; }
+    public void setPreviewToken(String previewToken) { this.previewToken = previewToken; }
     public String getId() { return id; }
     public void setId(String id) { this.id = id; }
     public String getTitle() { return title; }

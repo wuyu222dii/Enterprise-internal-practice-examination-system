@@ -17,6 +17,7 @@ interface ResultVisibility {
 }
 
 interface ResultItem {
+  type?: string
   itemId: string
   stem?: string
   isCorrect?: boolean
@@ -209,7 +210,12 @@ export default function ResultPage() {
                   <p className="review-answer">你的答案：{item.userAnswer.join(', ') || '未作答'}</p>
                 )}
                 {visibility?.showAnswers && item.standardAnswer && (
-                  <p className="review-answer">标准答案：{item.standardAnswer.join(', ')}</p>
+                  item.type === 'essay' && item.standardAnswer.length > 1 ? (
+                    <div className="review-answer">
+                      参考答案（任一即可）
+                      <ul>{item.standardAnswer.map((answer, i) => <li key={i}>{answer}</li>)}</ul>
+                    </div>
+                  ) : <p className="review-answer">标准答案：{item.standardAnswer.join(', ')}</p>
                 )}
                 {visibility?.showExplanation && item.explanation && (
                   <p className="review-explanation">解析：{item.explanation}</p>

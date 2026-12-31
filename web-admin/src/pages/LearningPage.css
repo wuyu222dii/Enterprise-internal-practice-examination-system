@@ -1,0 +1,13 @@
+.learning-tabs {display:flex;gap:6px;margin-bottom:16px}
+.learning-tabs button[aria-pressed=true] {background:var(--color-primary);border-color:var(--color-primary);color:white}
+.learning-table {margin:16px 0;min-width:620px}
+.learning-table tbody tr:first-child {background:var(--tint);font-weight:600}
+.learning-table th:first-child {width:25%}
+.learning-table th:nth-child(2),.learning-table th:nth-child(3) {width:17%}
+.learning-rate {display:grid;gap:5px;font-weight:600}
+.learning-track {height:5px;background:#dce6fa;border-radius:5px}
+.learning-track span {display:block;height:100%;border-radius:inherit;background:var(--color-primary)}
+.learning-table td:nth-child(3) .learning-track span {background:var(--color-success)}
+.learning-topics {list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.learning-topics li {display:flex;justify-content:space-between;gap:12px;align-items:baseline}
+.learning-topics strong {font-weight:600;color:var(--color-warning)}

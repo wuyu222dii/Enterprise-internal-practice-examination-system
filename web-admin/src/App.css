@@ -153,3 +153,31 @@ input[aria-invalid="true"] {border-color:var(--color-danger)}
 .audit-time {white-space:pre;font-weight:400!important;font-size:13px}
 .login-card .btn-primary {width:100%;font-size:16px}
 .account-sections .danger {margin-top:14px}
+
+/* Reports, coverage and publication preview */
+.report-switcher {display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px}
+.report-switcher a {padding:8px 17px;color:var(--color-text-muted);border-radius:8px;font-weight:600}
+.report-switcher a[aria-current] {color:white;background:var(--color-primary)}
+.report-filter {margin-top:12px}
+.report-filter select {width:auto;max-width:100%}
+.round-list {margin:18px 0 10px;overflow-wrap:anywhere}
+.round-list a {font-size:13px;padding:5px 9px;background:var(--tint);border-radius:6px}
+.roster-field {border:0;padding:0;margin:12px 0;min-width:0}
+.roster-scroll {max-height:365px;overflow:auto;min-width:0}
+.roster-scroll th {position:sticky;top:0;z-index:1}
+.roster-scroll .data-table td {padding:9px 12px}
+.roster-scroll + .inline-form,.paper-mode .option-editor-row + button {margin-top:12px}
+.answer-list {white-space:pre-wrap;overflow-wrap:anywhere;padding-left:24px}
+.option-stats {margin-top:8px;font-weight:400}
+.option-stats>div {display:flex;gap:12px;justify-content:space-between;padding-block:4px}
+.option-stats strong {flex-shrink:0}
+.publication-preview {margin-top:4px;border-top:1px solid var(--color-border);padding-top:18px}
+.publication-preview h2, .publication-preview :is(.locked-banner,.form-error,.paper-mode) {margin:0}
+.publication-preview ul {padding-left:30px}
+.publication-preview summary {max-width:100%;overflow-wrap:anywhere}
+.publication-preview [type=search] {width:265px}
+.publication-preview .report-filter {margin-top:0}
+.stack-form .report-filter select {width:auto}
+.roster-field .row-actions {margin:6px 0}
+.roster-scroll li + li {margin-top:8px}
+.option-stats .badge {margin-left:8px}

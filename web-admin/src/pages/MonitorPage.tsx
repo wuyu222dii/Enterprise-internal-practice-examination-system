@@ -4,9 +4,20 @@ import { useEffect, useState } from 'react'
 import { ApiError, apiFetch, getStoredSession } from '../api/client'
 import { FiveDomainStatus } from '../FiveDomainStatus'
 import { Link, useSearchParams } from 'react-router-dom'
-import { publishedExams, type ExamSummary } from '../api/exams'
+import { attemptStatusLabel, publishedExams, type ExamSummary } from '../api/exams'
 import ExamStats, { type ExamStatsData } from '../ExamStats'
 import { formatEnterpriseTime } from '../formatTime'
+
+interface Monitor extends ExamStatsData {
+  attentionAttempts: {
+    attemptId: string
+    employeeNo: string
+    displayName: string
+    attemptNumber: number
+    reason: string
+    attemptStatus: string
+  }[]
+}
 
 interface OutageEvent {
   id: string
@@ -33,7 +44,7 @@ export default function MonitorPage() {
   const requestedId = params.get('examId') ?? ''
   const examId = requestedId || exams[0]?.id || ''
   const [timeZone, setTimeZone] = useState<string>()
-  const [latest, setMonitor] = useState<ExamStatsData | null>(null)
+  const [latest, setMonitor] = useState<Monitor | null>(null)
   const monitor = latest?.examId === examId ? latest : null
   const [outages, setOutages] = useState<OutageEvent[]>([])
   const [loading, setLoading] = useState(true)
@@ -70,7 +81,7 @@ export default function MonitorPage() {
     const { signal } = controller
     const canReadEvents = getStoredSession<{hasOutageDisposition: boolean}>()?.hasOutageDisposition
     Promise.all([
-      apiFetch<ExamStatsData>(`/admin/exams/${encodeURIComponent(examId)}/monitor`, { signal }),
+      apiFetch<Monitor>(`/admin/exams/${encodeURIComponent(examId)}/monitor`, { signal }),
       canReadEvents ? apiFetch<PagedOutageEvents>('/admin/outage-events?page=1&pageSize=100', { signal }).catch(err => {
         if (err instanceof ApiError && err.status === 403) return null
         throw err
@@ -280,6 +291,29 @@ export default function MonitorPage() {
             <p className="page-desc">{canManage
               ? '考试已暂停。技术恢复后，请在下方复核补时提案。'
               : '考试已暂停。请联系具备故障处置权限的管理员复核补时提案。'}</p>
+          )}
+        </section>
+      )}
+
+      {monitor && !cancelled && (
+        <section className="card">
+          <h2>异常作答 <small>共 {monitor.attentionAttempts?.length ?? 0} 条</small></h2>
+          {!monitor.attentionAttempts?.length ? <p className="page-desc">暂无需要关注的交卷或评分异常。</p> : (
+            <>
+              <p className="page-desc">请核对以下作答，恢复后刷新监控。关注标记不改变原成绩和参与人数。</p>
+              <table className="data-table">
+                <thead><tr><th>员工 / 工号</th><th>次数</th><th>当前状态</th><th>异常原因</th><th>操作</th></tr></thead>
+                <tbody>{monitor.attentionAttempts.map(row => (
+                  <tr key={row.attemptId}>
+                    <td>{row.displayName}<small className="sub-line">{row.employeeNo}</small></td>
+                    <td>第 {row.attemptNumber} 次</td>
+                    <td>{attemptStatusLabel({attemptStatus: row.attemptStatus, voided: false})}</td>
+                    <td className="danger">{row.reason}</td>
+                    <td><Link to={`/exams/${examId}/attempts/${row.attemptId}?from=monitor`}>查看作答</Link></td>
+                  </tr>
+                ))}</tbody>
+              </table>
+            </>
           )}
         </section>
       )}

@@ -61,6 +61,9 @@
     </view>
   </block>
   <view class="menu">
+    <navigator class="menu-item" url="/pages/learning-report/learning-report">
+      <view class="study-link"><image src="/assets/tab/practice-active.png"/>薄弱项专项练习与间隔复习</view><text class="chevron">›</text>
+    </navigator>
     <navigator class="menu-item" url="/pages/wrong-book/wrong-book">
       <view class="study-link"><image src="/assets/tab/mode-wrong.png"/>错题本</view><text class="chevron">›</text>
     </navigator>

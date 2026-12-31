@@ -10,7 +10,8 @@ function viewItem(item, index, allowAnswers, allowExplanation, showOwn) {
     categoryName: item.categoryName || '', knowledgePointName: item.knowledgePointName || '',
     isCorrect: allowAnswers && typeof item.isCorrect === 'boolean' ? item.isCorrect : null,
     userAnswerText: showOwn ? (item.userAnswer || []).join('、') || '未作答' : '',
-    standardAnswerText: allowAnswers ? (item.standardAnswer || []).join('、') : '',
+    standardAnswerText: !allowAnswers ? '' : item.type === 'essay' && item.standardAnswer?.length > 1
+      ? '（任一即可）\n' + item.standardAnswer.join('\n或　') : (item.standardAnswer || []).join('、'),
     explanation: allowExplanation ? item.explanation || '' : '',
   }
 }

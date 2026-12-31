@@ -35,5 +35,9 @@
   </view>
   <view wx:if="{{loading}}" class="stub">正在读取错题…</view>
   <button wx:elif="{{entries.length < total}}" bindtap="onMore">加载更多</button>
+  <navigator class="menu menu-item" url="/pages/learning-report/learning-report?review=1">
+    <view class="menu-copy"><view class="menu-title">间隔复习</view><view class="menu-sub">再次巩固曾反复答错的题目</view></view>
+    <text class="chevron">›</text>
+  </navigator>
   <navigator url="/pages/practice/practice" open-type="switchTab" class="back-link">返回学习</navigator>
 </view>

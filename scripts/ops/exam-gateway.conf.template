@@ -17,7 +17,8 @@ map "$exam_entry:$request_method:$uri" $exam_allowed {
     ~^public:OPTIONS:/api/v1/ 1;
     ~^public:GET:/api/v1/auth/session$ 1;
     ~^public:POST:/api/v1/auth/(login|logout|change-password|password-reset|sms/(send|verify)|mini-program/(bind|unbind|openid))$ 1;
-    ~^public:GET:/api/v1/practice/(banks|banks/[A-Za-z0-9_-]+/taxonomy|sessions/[A-Za-z0-9_-]+(/review)?|wrong-book|records)$ 1;
+    ~^public:(GET|POST):/api/v1/reminders/exm_[A-Za-z0-9_-]+$ 1;
+    ~^public:GET:/api/v1/practice/(report|banks|banks/[A-Za-z0-9_-]+/taxonomy|sessions/[A-Za-z0-9_-]+(/review)?|wrong-book|records)$ 1;
     ~^public:POST:/api/v1/practice/sessions(/[A-Za-z0-9_-]+/(answers|finish|abandon))?$ 1;
     ~^public:GET:/api/v1/mock/(banks|attempts/[A-Za-z0-9_-]+(/(paper|result))?|records)$ 1;
     ~^public:POST:/api/v1/mock/attempts(/[A-Za-z0-9_-]+/(submit|abandon))?$ 1;

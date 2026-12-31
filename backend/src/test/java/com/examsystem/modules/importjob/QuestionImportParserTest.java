@@ -16,6 +16,25 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class QuestionImportParserTest {
 
     @Test
+    void essayAlternativesKeepMultilinePrimaryAnswerAndMatchWholeTextOnly() throws Exception {
+        byte[] data = workbook(wb -> {
+            Sheet sheet = wb.createSheet("题目");
+            header(sheet, QuestionImportParser.STANDARD_HEADERS.toArray(String[]::new));
+            row(sheet, 1, "时长", "", "解答题", "期限", "", "", "", "", "一周，\n整", "", "简单", "1", "7天\n七天");
+        });
+        var preview = QuestionImportParser.parse(new ByteArrayInputStream(data)).preview();
+        var row = (Map<?, ?>) ((List<?>) preview.get("validRows")).get(0);
+        assertThat(row.get("standardAnswer")).isEqualTo(List.of("一周，\n整", "7天", "七天"));
+        var grader = new com.examsystem.modules.scoring.ScoringService();
+        String answers = com.examsystem.common.JsonHelper.toJson(row.get("standardAnswer"));
+        assertThat(grader.isCorrect("essay", answers, List.of("  七天 "))).isTrue();
+        assertThat(grader.isCorrect("essay", answers, List.of("7"))).isFalse();
+        assertThat(grader.isCorrect("essay", answers, List.of("七天", "7天"))).isFalse();
+        assertThat(QuestionContentFingerprint.answerKey("essay", List.of("七天", " 7天 ")))
+                .isEqualTo(QuestionContentFingerprint.answerKey("essay", List.of("7天", "七天")));
+    }
+
+    @Test
     void legacyBankParsesStemOptionsCategoryAndTrueFalse() throws Exception {
         byte[] bytes = workbook(wb -> {
             Sheet sheet = wb.createSheet("烟花爆竹");

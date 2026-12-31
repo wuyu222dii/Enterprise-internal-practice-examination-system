@@ -113,7 +113,9 @@ export default function AttemptDetailPage() {
         <h1>作答详情{detail && ' · 第 ' + detail.attemptNumber + ' 次'}</h1>
         <p className="page-desc">考试 {examId} · 尝试 {attemptId}</p>
         <div className="page-actions">
-        <Link to={`/scores?${back}`}>← 返回成绩报表</Link>
+          {params.get('from') === 'monitor'
+            ? <Link to={`/monitor?examId=${encodeURIComponent(examId ?? '')}`}>← 返回考试监控</Link>
+            : <Link to={`/scores?${back}`}>← 返回成绩报表</Link>}
           {canVoid && <a className="danger" href="#void-attempt">作废此尝试</a>}
         </div>
       </header>
@@ -176,7 +178,12 @@ export default function AttemptDetailPage() {
                     </ul>
                   )}
                   <p>员工作答：{item.employeeAnswer?.join('、') || '未作答'}</p>
-                  <p>标准答案：{item.standardAnswer?.join('、') || '—'}</p>
+                  {item.type === 'essay' && item.standardAnswer?.length ? (
+                    <>
+                      <p>参考答案（符合任意一条即可）</p>
+                      <ol className="answer-list">{item.standardAnswer.map((answer, i) => <li key={i}>{answer}</li>)}</ol>
+                    </>
+                  ) : <p>标准答案：{item.standardAnswer?.join('、') || '—'}</p>}
                 </article>
               ))
             )}

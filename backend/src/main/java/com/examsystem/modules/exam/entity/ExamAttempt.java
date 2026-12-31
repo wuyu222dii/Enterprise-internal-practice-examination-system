@@ -16,6 +16,7 @@ public class ExamAttempt {
     @Column(name = "attempt_status", nullable = false, length = 30) private String attemptStatus = "inProgress";
     @Column(name = "participation_status", length = 30) private String participationStatus;
     @Column(name = "result_status", length = 30) private String resultStatus;
+    @Column(name = "attention_reason", length = 200) private String attentionReason;
     @Column(name = "attention_flag", nullable = false) private boolean attentionFlag;
     @Column(name = "started_at", nullable = false) private Instant startedAt;
     @Column(name = "expires_at", nullable = false) private Instant expiresAt;
@@ -45,6 +46,11 @@ public class ExamAttempt {
     public void setParticipationStatus(String participationStatus) { this.participationStatus = participationStatus; }
     public String getResultStatus() { return resultStatus; }
     public void setResultStatus(String resultStatus) { this.resultStatus = resultStatus; }
+    public String getAttentionReason() { return attentionReason; }
+    public void setAttentionReason(String reason) {
+        this.attentionReason = reason;
+        this.attentionFlag = reason != null;
+    }
     public boolean isAttentionFlag() { return attentionFlag; }
     public void setAttentionFlag(boolean attentionFlag) { this.attentionFlag = attentionFlag; }
     public Instant getStartedAt() { return startedAt; }

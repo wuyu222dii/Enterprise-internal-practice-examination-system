@@ -58,6 +58,11 @@ public class Employee {
     @Column(name = "mini_program_open_id", unique = true, length = 64)
     private String miniProgramOpenId;
 
+    @Column(name = "wechat_revision", nullable = false)
+    private long wechatRevision;
+
+    public long getWechatRevision() { return wechatRevision; }
+
     @Column(name = "failed_login_count", nullable = false)
     private int failedLoginCount;
 
@@ -128,6 +133,7 @@ public class Employee {
     }
 
     public void setStatus(String status) {
+        if ("active".equals(this.status) && !"active".equals(status)) wechatRevision++;
         this.status = status;
     }
 
@@ -160,6 +166,7 @@ public class Employee {
     }
 
     public void setMiniProgramOpenId(String miniProgramOpenId) {
+        if (!java.util.Objects.equals(this.miniProgramOpenId, miniProgramOpenId)) wechatRevision++;
         this.miniProgramOpenId = miniProgramOpenId;
     }
 

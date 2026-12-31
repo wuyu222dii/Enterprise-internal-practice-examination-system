@@ -10,6 +10,7 @@ export interface AdminIdentity {
 export const groups = [
   { label: '组织与员工', items: [
     { to: '/departments', label: '部门管理', icon: 'M8 3h8v5H8zM12 8v5M5 16v-3h14v3M2 16h6v5H2zM16 16h6v5h-6z' },
+    { to: '/learning', label: '学习统计', icon: 'M2 5l5-1 5 2 5-2 5 1v14l-5-1-5 2-5-2-5 1zM12 6v14M5 14v-3m4 4V9m6 6v-4m4 3V8' },
     { to: '/employees', label: '员工管理', icon: 'M15 21v-2a6 5 0 0 0-12 0v2M13 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M17 4a4 4 0 0 1 0 7m0 4q4 0 4 6' },
   ] },
   { label: '题库', items: [

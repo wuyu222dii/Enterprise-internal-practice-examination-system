@@ -28,9 +28,14 @@ public class ExamAdminController {
 
     private final ExamService examService;
     private final OutageService outageService;
+    private final ExamMakeupService makeup;
+    private final ExamAnalysisService analysis;
     private final MetaFactory metaFactory;
 
-    public ExamAdminController(ExamService examService, OutageService outageService, MetaFactory metaFactory) {
+    public ExamAdminController(ExamService examService, OutageService outageService, MetaFactory metaFactory,
+                               ExamMakeupService makeup, ExamAnalysisService analysis) {
+        this.makeup = makeup;
+        this.analysis = analysis;
         this.examService = examService;
         this.outageService = outageService;
         this.metaFactory = metaFactory;
@@ -39,9 +44,10 @@ public class ExamAdminController {
     @GetMapping
     public ApiResponse<PageDto<Map<String, Object>>> listExams(
             @RequestParam(defaultValue = "1") int page,
-            @RequestParam(defaultValue = "20") int pageSize
+            @RequestParam(defaultValue = "20") int pageSize,
+            @RequestParam(defaultValue = "") String keyword
     ) {
-        return ApiResponse.ok(examService.listAdminExams(page, pageSize), metaFactory.build());
+        return ApiResponse.ok(examService.listAdminExams(page, pageSize, keyword.strip()), metaFactory.build());
     }
 
     @PostMapping
@@ -53,6 +59,21 @@ public class ExamAdminController {
     @GetMapping("/{id}")
     public ApiResponse<Map<String, Object>> getExam(@PathVariable String id) {
         return ApiResponse.ok(examService.getAdminExam(id), metaFactory.build());
+    }
+
+    @PostMapping("/{id}/copy")
+    public ApiResponse<?> copy(@PathVariable String id, @RequestBody(required = false) ExamMakeupService.CopyRequest body) {
+        return ApiResponse.ok(makeup.copy(id, body), metaFactory.build());
+    }
+
+    @GetMapping("/{id}/coverage")
+    public ApiResponse<?> coverage(@PathVariable String id) {
+        return ApiResponse.ok(makeup.coverage(id), metaFactory.build());
+    }
+
+    @GetMapping("/{id}/analysis")
+    public ApiResponse<?> analysis(@PathVariable String id) {
+        return ApiResponse.ok(analysis.analyze(id), metaFactory.build());
     }
 
     @PatchMapping("/{id}")
@@ -97,13 +118,15 @@ public class ExamAdminController {
     }
 
     @PostMapping("/{id}/preflight")
-    public ApiResponse<Map<String, Object>> preflight(@PathVariable String id) {
-        return ApiResponse.ok(examService.preflight(id), metaFactory.build());
+    public ApiResponse<Map<String, Object>> preflight(@PathVariable String id,
+            @RequestBody(required = false) ExamService.PublishRequest request) {
+        return ApiResponse.ok(examService.preflight(id, request), metaFactory.build());
     }
 
     @PostMapping("/{id}/publish")
-    public ApiResponse<Object> publish(@PathVariable String id) {
-        examService.publishExam(id);
+    public ApiResponse<Object> publish(@PathVariable String id,
+            @RequestBody(required = false) ExamService.PublishRequest request) {
+        examService.publishExam(id, request);
         return ApiResponse.ok(Collections.emptyMap(), metaFactory.build());
     }
 

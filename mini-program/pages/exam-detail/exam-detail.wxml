@@ -5,7 +5,7 @@
     <view class="header">
       <view class="row">
         <image class="brand-mark" src="/assets/book.png" aria-hidden="true"/>
-        <text class="tag {{exam.tone}}">{{exam.status}}</text>
+        <text class="tag {{exam.tone}}">{{exam.isMakeup ? '补考 · ' : ''}}{{exam.status}}</text>
       </view>
       <view class="header-title">{{exam.title}}</view>
       <view class="header-sub">{{exam.cancelled ? '考试已取消，定位与复制入口已关闭' : '请在企业内网使用电脑参加考试'}}</view>
@@ -25,6 +25,16 @@
     </view>
     <view class="notice" wx:if="{{exam.statusHint}}">{{exam.statusHint}}</view>
     <view class="notice" wx:if="{{!exam.cancelled && exam.attemptStatus === 'voided'}}">上次作答已作废。{{exam.employeeVisibleReason || ''}}</view>
+    <view class="card" wx:if="{{reminders.length || reminderError}}">
+      <view class="card-title">微信提醒</view>
+      <view class="card-meta" wx:if="{{reminders.length}}">每次订阅仅提醒一次，临近指定时间的 30 分钟内发送。已参加的考试不再提醒。</view>
+      <view class="row" wx:for="{{reminders}}" wx:key="event">
+        <text>{{item.label}}</text>
+        <text class="tag" wx:if="{{item.state}}">{{item.state}}</text>
+        <button wx:else class="btn-primary subscribe" bindtap="onSubscribe" data-event="{{item.event}}" disabled="{{subscribing}}">订阅提醒</button>
+      </view>
+      <view wx:if="{{reminderError}}" class="notice">{{reminderError}}</view>
+    </view>
     <view class="facts">
       <view class="row" wx:if="{{exam.durationMinutes}}"><text>考试时长</text><text>{{exam.durationMinutes}} 分钟</text></view>
       <view class="row" wx:if="{{exam.maxAttempts}}"><text>剩余次数</text><text>{{exam.remainingAttempts != null ? exam.remainingAttempts : '—'}} / 共 {{exam.maxAttempts}} 次</text></view>

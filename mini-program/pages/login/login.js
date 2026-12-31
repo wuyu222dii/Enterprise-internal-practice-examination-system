@@ -66,7 +66,7 @@ Page({
       this.setData({ error: '请输入工号和密码' })
       return
     }
-    app.logout()
+    app.logout(true)
     this.setData({ loading: true, error: '' })
     app.loginCode(code => this.loginWithCode(employeeNo, password, code), () => {
       this.setData({ loading: false, error: '微信登录失败，请重试' })

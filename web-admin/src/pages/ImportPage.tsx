@@ -268,7 +268,7 @@ function ImportForm({ taskId, initialBankId }: { taskId: string | null; initialB
         <h2>上传 Excel</h2>
         <p className="page-desc">
           使用标准 .xlsx 模板，最多 1,000 行、10 MB，兼容历史九列模板。请保留表头顺序，不要插入公式、宏或外部链接。
-          单选、多选的选项按 A 到 D 分列。判断题填写“正确”或“错误”，解答题填写参考答案，两者选项留空。难度默认中等，分值默认 1 分。
+          单选、多选的选项按 A 到 D 分列。判断题填写“正确”或“错误”，解答题在“正确答案”列填写一条完整答案（可换行），额外答案在“等价答案”列每行填写一条。判断题和解答题的选项留空。难度默认中等，分值默认 1 分。
         </p>
         <form className="inline-form" onSubmit={handleUpload}>
           <label>

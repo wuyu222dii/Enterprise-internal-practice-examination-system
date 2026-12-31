@@ -13,6 +13,7 @@
     <navigator url="/pages/exam-detail/exam-detail?id={{exam.id}}">
       <view class="row"><text class="tag {{exam.tone}}">{{exam.status}}</text><text class="card-meta">查看详情 ›</text></view>
       <view class="exam-title">{{exam.title}}</view>
+      <view class="card-meta" wx:if="{{exam.reminder}}">{{exam.reminder}}</view>
       <view class="card-meta">{{exam.timeLabel}}</view>
       <view class="card-meta">{{zone}} · 内网电脑作答</view>
     </navigator>

@@ -12,6 +12,9 @@ import java.time.Instant;
 public class QuestionVersion {
     @Id private String id;
     @Column(name = "question_id", nullable = false, length = 32) private String questionId;
+    @Column(name = "essay_alternatives", nullable = false) private boolean essayAlternatives;
+    public boolean isEssayAlternatives() { return essayAlternatives; }
+    public void setEssayAlternatives(boolean value) { this.essayAlternatives = value; }
     @Column(name = "version_no", nullable = false) private int versionNo;
     @Column(nullable = false, length = 20) private String type;
     @Column(nullable = false, columnDefinition = "text") private String stem;

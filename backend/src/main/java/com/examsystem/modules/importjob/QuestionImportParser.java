@@ -40,7 +40,7 @@ final class QuestionImportParser {
     private static final Set<String> VALID_TYPES = Set.of("singleChoice", "multipleChoice", "trueFalse", "essay");
     private static final Set<String> VALID_DIFFICULTIES = Set.of("easy", "medium", "hard");
     static final List<String> STANDARD_HEADERS = List.of("分类", "知识点", "题型", "题干", "选项A", "选项B",
-            "选项C", "选项D", "正确答案", "解析", "难度", "分值");
+            "选项C", "选项D", "正确答案", "解析", "难度", "分值", "等价答案");
     private static final List<String> LEGACY_HEADERS = List.of("一级科目", "二级科目", "三级科目", "题型", "难易度",
             "题目内容", "正确答案", "答案选项数量", "试题类型");
     private static final List<String> JSON_HEADERS = List.of("type", "stem", "options", "standardAnswer", "difficulty");
@@ -163,7 +163,7 @@ final class QuestionImportParser {
         if (parsed.knowledgePointName != null && parsed.knowledgePointName.length() > 200) errors.add("知识点名称最多 200 个字符");
         if (!QuestionText.isPlain(parsed.stem)) errors.add("题干仅允许纯文本与换行");
         if (!QuestionText.isPlain(parsed.explanation)) errors.add("解析仅允许纯文本与换行");
-        if (parsed.standardAnswer.stream().anyMatch(a -> !QuestionText.isPlain(a))) errors.add("正确答案仅允许纯文本与换行");
+        if (parsed.standardAnswer.stream().anyMatch(a -> a == null || a.isBlank() || !QuestionText.isPlain(a))) errors.add("正确答案仅允许纯文本与换行");
         if (parsed.options.stream().anyMatch(o -> !(o.get("text") instanceof String s)
                 || s.isBlank() || !QuestionText.isPlain(s) || !Set.of("key", "text").containsAll(o.keySet()))) {
             errors.add("选项必须是非空纯文本，可换行");
@@ -177,7 +177,7 @@ final class QuestionImportParser {
         for (int i = 0; i < headerRow.getLastCellNum(); i++) {
             names.add(normalizeHeader(cellValue(headerRow, i)));
         }
-        if (names.equals(STANDARD_HEADERS)) return Format.STANDARD;
+        if (names.equals(STANDARD_HEADERS) || names.equals(STANDARD_HEADERS.subList(0, 12))) return Format.STANDARD;
         if (names.equals(LEGACY_HEADERS)) return Format.LEGACY_BANK;
         if (names.equals(JSON_HEADERS)) return Format.JSON_COLUMNS;
         return Format.UNKNOWN;
@@ -343,7 +343,12 @@ final class QuestionImportParser {
         if (!errors.isEmpty()) {
             return ParsedRow.fail(errors);
         }
-        List<String> standardAnswer = parseAnswer(type, answerRaw, options, errors);
+        List<String> standardAnswer = new ArrayList<>(parseAnswer(type, answerRaw, options, errors));
+        String alternatives = col(row, cols, "等价答案");
+        if (!alternatives.isBlank()) {
+            if (!"essay".equals(type)) errors.add("仅解答题可以填写等价答案");
+            alternatives.lines().map(String::strip).filter(s -> !s.isEmpty()).forEach(standardAnswer::add);
+        }
         if (!errors.isEmpty()) {
             return ParsedRow.fail(errors);
         }
@@ -394,7 +399,8 @@ final class QuestionImportParser {
                 if (!(parsed instanceof List<?> list) || list.isEmpty()) {
                     errors.add("standardAnswer 必须为非空 JSON 数组");
                 } else {
-                    standardAnswer = list.stream().map(String::valueOf).toList();
+                    if (list.stream().anyMatch(v -> !(v instanceof String))) errors.add("标准答案必须是文本");
+                    else standardAnswer = list.stream().map(String::valueOf).toList();
                 }
             } catch (Exception e) {
                 errors.add("standardAnswer 不是合法 JSON 数组");

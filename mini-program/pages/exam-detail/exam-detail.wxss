@@ -8,3 +8,4 @@
 .facts .card-meta { text-align: right; }
 .card .row { font-size: 14px; }
 .description { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 8px; white-space: pre-wrap; }
+.card .subscribe { width: auto; margin: 0; padding: 0 16px; font-size: 14px; }

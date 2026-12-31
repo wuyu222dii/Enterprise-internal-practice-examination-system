@@ -15,6 +15,7 @@ import java.util.Optional;
 
 public interface ExamAssignmentRepository extends JpaRepository<ExamAssignment, String> {
     interface ScoreSummary {
+        String getEmployeeId();
         int getAttemptCount();
         int getInProgress();
         BigDecimal getBestScore();
@@ -22,7 +23,7 @@ public interface ExamAssignmentRepository extends JpaRepository<ExamAssignment, 
 
     // Aggregate only the fields needed by the dashboard. Answer details stay encrypted in the database.
     @Query("""
-            select count(a.id) as attemptCount,
+            select s.employeeId as employeeId, count(a.id) as attemptCount,
                    max(case when a.voided = false and a.attemptStatus in ('inProgress','submitting')
                             then 1 else 0 end) as inProgress,
                    max(case when a.voided = false and a.attemptStatus = 'completed' and r.officialValid = true

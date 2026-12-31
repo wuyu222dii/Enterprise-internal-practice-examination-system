@@ -32,7 +32,7 @@ public class TokenAuthenticationFilter extends OncePerRequestFilter {
     private static final Pattern EXAM_READ = Pattern.compile("GET /(exams/(tasks|records|exm_[A-Za-z0-9_-]+)"
             + "|attempts/[A-Za-z0-9_-]+/result)");
     private static final Pattern STUDY = Pattern.compile(
-            "GET /practice/(banks|banks/[A-Za-z0-9_-]+/taxonomy|sessions/[A-Za-z0-9_-]+(/review)?|wrong-book|records)"
+            "GET /practice/(report|banks|banks/[A-Za-z0-9_-]+/taxonomy|sessions/[A-Za-z0-9_-]+(/review)?|wrong-book|records)"
             + "|POST /practice/sessions(/[A-Za-z0-9_-]+/(answers|finish|abandon))?"
             + "|GET /mock/(banks|attempts/[A-Za-z0-9_-]+(/(paper|result))?|records)"
             + "|POST /mock/attempts(/[A-Za-z0-9_-]+/(submit|abandon))?"
@@ -60,6 +60,7 @@ public class TokenAuthenticationFilter extends OncePerRequestFilter {
             String path = request.getRequestURI().substring(request.getContextPath().length());
             String action = request.getMethod() + " " + path;
             boolean mobileRoute = ACCOUNT.contains(action) || WECHAT.contains(action)
+                    || action.matches("(GET|POST) /reminders/exm_[A-Za-z0-9_-]+")
                     || EXAM_READ.matcher(action).matches() || STUDY.matcher(action).matches();
             if (external && !mobileRoute) throw forbidden();
 

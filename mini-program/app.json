@@ -6,6 +6,7 @@
     "pages/exam-tasks/exam-tasks",
     "pages/account/account",
     "pages/practice/practice",
+    "pages/learning-report/learning-report",
     "pages/practice-session/practice-session",
     "pages/wrong-book/wrong-book",
     "pages/mock-exam/mock-exam",

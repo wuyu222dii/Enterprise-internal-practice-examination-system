@@ -28,8 +28,6 @@ import com.examsystem.modules.exam.repository.ExamDescriptionRevisionRepository;
 import com.examsystem.modules.exam.repository.ExamRepository;
 import com.examsystem.modules.exam.repository.ExamResultRepository;
 import com.examsystem.modules.exam.repository.ExamRuleLineRepository;
-import com.examsystem.modules.organization.entity.Department;
-import com.examsystem.modules.organization.entity.Employee;
 import com.examsystem.modules.organization.repository.DepartmentRepository;
 import com.examsystem.modules.organization.repository.EmployeeRepository;
 import com.examsystem.modules.question.QuestionService;
@@ -70,6 +68,8 @@ public class ExamService {
     @PersistenceContext
     private EntityManager entityManager;
 
+    private final ExamMakeupService makeup;
+    private final ExamAttentionService attention;
     private final ExamScores examScores;
     private final IdempotencyService idempotencyService;
     private final ExamRepository examRepository;
@@ -93,6 +93,8 @@ public class ExamService {
     private final String portalBaseUrl;
 
     public ExamService(
+            ExamMakeupService makeup,
+            ExamAttentionService attention,
             ExamScores examScores,
             IdempotencyService idempotencyService,
             ExamRepository examRepository,
@@ -112,6 +114,8 @@ public class ExamService {
             ExamDescriptionRevisionRepository descriptionRevisionRepository,
             @Value("${exam.portal.base-url:http://localhost:5174}") String portalBaseUrl
     ) {
+        this.makeup = makeup;
+        this.attention = attention;
         this.examScores = examScores;
         this.idempotencyService = idempotencyService;
         this.examRepository = examRepository;
@@ -134,9 +138,13 @@ public class ExamService {
                 : portalBaseUrl;
     }
 
-    public PageDto<Map<String, Object>> listAdminExams(int page, int pageSize) {
+    public PageDto<Map<String, Object>> listAdminExams(int page, int pageSize, String keyword) {
         SecurityUtils.requireAdmin();
-        Page<Exam> result = examRepository.findAllByOrderByCreatedAtDesc(PageRequest.of(page - 1, pageSize));
+        if (page < 1 || pageSize < 1 || pageSize > 100) {
+            throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "页码须大于零，每页上限 100 条", 422);
+        }
+        Page<Exam> result = examRepository.findByTitleContainingIgnoreCaseOrExamCodeContainingIgnoreCaseOrderByCreatedAtDescIdAsc(
+                keyword, keyword, PageRequest.of(page - 1, pageSize));
         return new PageDto<>(result.getContent().stream().map(this::adminExamToDto).toList(),
                 result.getTotalElements(), page, pageSize);
     }
@@ -168,6 +176,7 @@ public class ExamService {
 
     private Map<String, Object> adminExamToDto(Exam exam) {
         Map<String, Object> dto = examToDto(exam);
+        if (exam.getMakeupOf() != null) dto.put("makeupOf", exam.getMakeupOf());
         if (exam.getPublishedVersionId() != null) {
             boolean missingPool = !hasSnapshot(exam.getPublishedVersionId());
             boolean missingScore = examScores.passingScore(exam) == null;
@@ -280,17 +289,64 @@ public class ExamService {
         examRepository.save(exam);
     }
 
-    public Map<String, Object> preflight(String id) {
+    public record PublishRequest(String previewToken, boolean reuseConfirmed, String reuseReason) {}
+    private record Publication(List<Map<String, Object>> lines, ExamRoster roster, Map<String, Object> preview,
+                               List<ExamMakeupService.Reused> reused, String reason, String token) {}
+
+    @Transactional
+    public Map<String, Object> preflight(String id, PublishRequest request) {
         SecurityUtils.requireAdmin();
-        Exam exam = getExam(id);
-        Map<String, Object> config = JsonHelper.toMap(exam.getWizardConfig());
-        return validatePublication(exam, config, resolveRuleLines(section(config, "rules")),
-                resolveAssignees(section(config, "assignments")));
+        Exam exam = lockExam(id);
+        Publication prepared = prepare(exam, JsonHelper.toMap(exam.getWizardConfig()), request);
+        exam.setPreviewToken(Boolean.TRUE.equals(prepared.preview.get("ready")) ? prepared.token : null);
+        return prepared.preview;
+    }
+
+    private Publication prepare(Exam exam, Map<String, Object> config, PublishRequest request) {
+        if (!"draft".equals(exam.getLifecycle())) {
+            throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "仅草稿状态可发布", 422);
+        }
+        var rules = section(config, "rules");
+        var ruleLines = resolveRuleLines(rules);
+        var settings = section(config, "assignments");
+        ExamRoster roster = resolveAssignees(settings);
+        List<Map<String, Object>> issues = new ArrayList<>();
+        if (exam.getMakeupOf() != null && (!"selected".equals(settings.get("mode"))
+                || !stringList(settings.get("departmentIds")).isEmpty())) {
+            issues.add(issue("EXM_INVALID_ASSIGNMENTS", "补考须从原考试未达标名单中选择员工"));
+        }
+        if (!roster.invalid().isEmpty()) {
+            issues.add(issue("EXM_INVALID_ASSIGNMENTS", "请移除无效或已停用的人员和部门"));
+        }
+        String reason = request != null && request.reuseReason() != null ? request.reuseReason().strip() : "";
+        boolean confirmed = request != null && request.reuseConfirmed();
+        if (confirmed && (reason.isBlank() || reason.length() > 500)) {
+            issues.add(issue("EXM_REUSE_REASON", "确认复用已公开题目须提供 1 至 500 字的理由"));
+        }
+        var reused = makeup.check(exam, roster.members().stream().map(ExamRoster.Member::employeeId).toList(),
+                ruleLines, confirmed && !reason.isBlank(), issues);
+        var preview = validatePublication(exam, config, ruleLines, roster.members().size(), issues);
+        preview.put("assignees", roster.members());
+        preview.put("invalidAssignees", roster.invalid());
+        preview.put("duplicateAssignees", roster.duplicate());
+        preview.put("reusedQuestions", reused);
+        // Bind confirmation to the actual roster, published pool, draft and reviewer, not just their counts.
+        var content = List.of(SecurityUtils.getCurrentEmployeeId(), exam.getId(), exam.getWizardConfig(),
+                Objects.toString(exam.getTitle(), ""), Objects.toString(exam.getDescription(), ""),
+                roster.members(), ruleLines, reused, confirmed, confirmed ? reason : "");
+        String token;
+        try {
+            byte[] bytes = JsonHelper.toJson(content).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            token = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+        preview.put("previewToken", token);
+        return new Publication(ruleLines, roster, preview, reused, confirmed ? reason : "", token);
     }
 
     private Map<String, Object> validatePublication(Exam exam, Map<String, Object> config,
-                                                   List<Map<String, Object>> ruleLines, List<Employee> assignees) {
-        List<Map<String, Object>> issues = new ArrayList<>();
+            List<Map<String, Object>> ruleLines, int assigneeCount, List<Map<String, Object>> issues) {
         if (exam.getTitle() == null || exam.getTitle().isBlank() || "未命名考试".equals(exam.getTitle())) {
             issues.add(issue("EXM_MISSING_TITLE", "缺少考试标题"));
         }
@@ -363,11 +419,12 @@ public class ExamService {
             issues.add(issue("EXM_PAPER_TOO_LARGE", "单场试卷不得超过 100 题"));
         }
         BigDecimal passingScore = ExamScores.passingScore(rules);
+        if (exam.getMakeupOf() != null) makeup.validateScores(exam.getMakeupOf(), totalScore, passingScore, issues);
         if (passingScore == null || passingScore.signum() < 0 || passingScore.compareTo(totalScore) > 0) {
             issues.add(issue("EXM_INVALID_PASSING_SCORE", "及格分必须在 0 和试卷总分之间"));
         }
 
-        if (assignees.isEmpty() || assignees.size() > MAX_ASSIGNEES) {
+        if (assigneeCount == 0 || assigneeCount > MAX_ASSIGNEES) {
             issues.add(issue("EXM_INVALID_ASSIGNMENTS", "应考人数须为 1 至 2000 名在职员工"));
         }
         boolean ready = issues.isEmpty();
@@ -378,23 +435,36 @@ public class ExamService {
         result.put("issues", issues);
         result.put("totalQuestions", totalQuestions);
         result.put("totalScore", totalScore);
-        result.put("assigneeCount", assignees.size());
+        result.put("assigneeCount", assigneeCount);
         return result;
     }
 
     @Transactional
-    public void publishExam(String id) {
+    public void publishExam(String id, PublishRequest request) {
         SecurityUtils.requireAdmin();
         Exam exam = lockExam(id);
-        if (!"draft".equals(exam.getLifecycle())) {
-            throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "仅草稿状态可发布", 422);
-        }
+        // Use the same lock as department moves and employee updates until the roster is frozen.
+        departmentRepository.lockOrganization();
         Map<String, Object> config = JsonHelper.toMap(exam.getWizardConfig());
         Map<String, Object> rules = section(config, "rules");
-        List<Map<String, Object>> ruleLines = resolveRuleLines(rules);
-        List<Employee> assignees = resolveAssignees(section(config, "assignments"));
-        if (!Boolean.TRUE.equals(validatePublication(exam, config, ruleLines, assignees).get("ready"))) {
-            throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "发布预检未通过", 422);
+        Publication prepared = prepare(exam, config, request);
+        String previous = exam.getPreviewToken();
+        String expected = request == null && exam.getMakeupOf() == null ? previous
+                : request == null ? null : request.previewToken();
+        if (previous != null && (!previous.equals(expected) || !previous.equals(prepared.token))) {
+            throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "名单、题池或配置有变化，请重新预检并确认", 409);
+        }
+        if (previous == null || !Boolean.TRUE.equals(prepared.preview.get("ready"))) {
+            throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "请先完成发布预检", 422);
+        }
+        List<Map<String, Object>> ruleLines = prepared.lines;
+        var assignees = prepared.roster.members();
+        exam.setPreviewToken(null);
+        if (!prepared.reason.isBlank() && !prepared.reused.isEmpty()) {
+            auditService.log("exam.reuse.confirm", "Exam", id, null, Map.of(
+                    "rootExamId", exam.getMakeupOf(),
+                    "questionVersionIds", prepared.reused.stream().map(ExamMakeupService.Reused::versionId).toList()),
+                    prepared.reason);
         }
         int durationMinutes = intValue(rules.get("durationMinutes"), 60);
         int maxAttempts = intValue(rules.get("maxAttempts"), 1);
@@ -470,7 +540,9 @@ public class ExamService {
             throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "只能取消已发布的考试", 422);
         }
         String previousLifecycle = exam.getLifecycle();
+        if (exam.getMakeupOf() != null) lockExam(exam.getMakeupOf());
         exam.setLifecycle("cancelled");
+        attemptRepository.findLockedByExamIdAndAttentionFlagTrueOrderByIdAsc(id).forEach(attention::clear);
         exam.setEmployeeVisibleReason(employeeVisibleReason);
         examRepository.save(exam);
         auditService.log(
@@ -489,6 +561,14 @@ public class ExamService {
     }
 
     public Map<String, Object> getMonitor(String id) {
+        return examSummary(id, true);
+    }
+
+    public Map<String, Object> getScoreSummary(String id) {
+        return examSummary(id, false);
+    }
+
+    private Map<String, Object> examSummary(String id, boolean monitor) {
         SecurityUtils.requireAdmin();
         Exam exam = getExam(id);
         Map<String, Object> dto = new LinkedHashMap<>();
@@ -501,7 +581,7 @@ public class ExamService {
         dto.put("endBlockReason", "closing".equals(lifecycle) ? lifecycleSupport.wrappingBlockReason(exam, now) : null);
         dto.put("closingRemainingSeconds", lifecycleSupport.closingRemainingSeconds(exam, now));
         dto.putAll(examScores.summary(exam, lifecycle));
-        dto.put("attentionAttempts", List.of());
+        if (monitor) dto.put("attentionAttempts", attention.review(exam, now));
         return dto;
     }
 
@@ -517,6 +597,8 @@ public class ExamService {
         dto.put("resultLocked", exam.isResultLocked());
         dto.put("employeeVisibleReason", attempt.getEmployeeVisibleReason());
         dto.put("internalReason", attempt.getVoidReason());
+        dto.put("attentionFlag", attempt.isAttentionFlag());
+        dto.put("attentionReason", attempt.getAttentionReason());
         dto.put("attemptId", attempt.getId());
         dto.put("examId", attempt.getExamId());
         dto.put("employeeId", attempt.getEmployeeId());
@@ -855,7 +937,13 @@ public class ExamService {
         attempt.setSubmitReason(reason != null ? reason : "manual");
         attempt.setSubmittedAt(Instant.now());
         attemptRepository.save(attempt);
-        scoreAttempt(attempt);
+        try {
+            scoreAttempt(attempt);
+        } catch (RuntimeException failure) {
+            attention.scoringFailed(attempt.getId());
+            throw failure;
+        }
+        attention.clear(attempt);
         auditService.log("attempt.submit", "ExamAttempt", attempt.getId(), Map.of("status", "inProgress"),
                 Map.of("status", "completed", "examId", attempt.getExamId()), attempt.getSubmitReason());
         auditService.log("attempt.score", "ExamAttempt", attempt.getId(), null,
@@ -905,13 +993,13 @@ public class ExamService {
         boolean review = includeItems && ExamResultVisibility.flag(visibility, "perItemReviewAllowed");
         if (!review && !ExamResultVisibility.flag(visibility, "showCorrectCount")
                 && !ExamResultVisibility.flag(visibility, "showWrongCount")) return;
-        Map<String, String> stems = new HashMap<>();
+        Map<String, QuestionVersion> reviewVersions = new HashMap<>();
         if (review) {
             List<ExamPaperItem> paper = paperItemRepository.findByExamAttemptIdOrderByItemOrderAsc(result.getExamAttemptId());
             Map<String, QuestionVersion> versions = questionService.requireVersions(
                     paper.stream().map(ExamPaperItem::getQuestionVersionId).collect(Collectors.toSet()));
             for (ExamPaperItem item : paper) {
-                stems.put(item.getId(), versions.get(item.getQuestionVersionId()).getStem());
+                reviewVersions.put(item.getId(), versions.get(item.getQuestionVersionId()));
             }
         }
         Object parsed = JsonHelper.parse(result.getDetailJson());
@@ -929,7 +1017,11 @@ public class ExamService {
                     if (review) {
                         Map<String, Object> copy = new LinkedHashMap<>();
                         copy.put("itemId", map.get("itemId"));
-                        copy.put("stem", stems.get(map.get("itemId")));
+                        var question = reviewVersions.get(map.get("itemId"));
+                        if (question != null) {
+                            copy.put("stem", question.getStem());
+                            copy.put("type", question.getType());
+                        }
                         if (ExamResultVisibility.flag(visibility, "showAnswers")) {
                             copy.put("userAnswer", map.get("userAnswer"));
                             copy.put("standardAnswer", map.get("standardAnswer"));
@@ -1064,54 +1156,29 @@ public class ExamService {
         }
     }
 
-    private List<Employee> resolveAssignees(Map<String, Object> settings) {
-        PageRequest limit = PageRequest.of(0, MAX_ASSIGNEES + 1);
+    private ExamRoster resolveAssignees(Map<String, Object> settings) {
         String mode = stringValue(settings.get("mode"));
-        if ("allActive".equals(mode)) {
-            return employeeRepository.searchEmployees(null, "active", null, limit).getContent();
+        boolean all = "allActive".equals(mode);
+        if (!all && !"selected".equals(mode) && !"byDepartment".equals(mode)) {
+            return new ExamRoster(List.of(), Set.of(), Set.of());
         }
-        if (!"selected".equals(mode) && !"byDepartment".equals(mode)) {
-            return List.of();
-        }
-        return employeeRepository.findAssignees(stringList(settings.get("employeeIds")),
-                stringList(settings.get("employeeNos")).stream().map(String::trim).toList(),
-                stringList(settings.get("departmentIds")), limit);
+        return ExamRoster.expand(departmentRepository.findAll(), employeeRepository.findByStatusOrderByEmployeeNoAsc("active"),
+                all, stringList(settings.get("employeeIds")), stringList(settings.get("employeeNos")),
+                stringList(settings.get("departmentIds")));
     }
 
-    private void saveAssignmentBatch(String publishedVersionId, List<Employee> employees) {
-        if (employees.isEmpty()) {
-            return;
-        }
-        Map<String, String> departmentPaths = loadDepartmentPaths(employees);
-        List<ExamAssignment> batch = new ArrayList<>(employees.size());
-        for (Employee employee : employees) {
-            String departmentPath = departmentPaths.get(employee.getDepartmentId());
-            if (departmentPath == null) {
-                throw BusinessException.of(ErrorCode.NOT_FOUND, "部门不存在", 404);
-            }
+    private void saveAssignmentBatch(String publishedVersionId, List<ExamRoster.Member> employees) {
+        for (var member : employees) {
             ExamAssignment assignment = new ExamAssignment();
             assignment.setId(IdGenerator.newId("asg"));
             assignment.setPublishedVersionId(publishedVersionId);
-            assignment.setEmployeeId(employee.getId());
-            assignment.setEmployeeNoSnapshot(employee.getEmployeeNo());
-            assignment.setDisplayNameSnapshot(employee.getDisplayName());
-            assignment.setDepartmentPathSnapshot(departmentPath);
-            batch.add(assignment);
+            assignment.setEmployeeId(member.employeeId());
+            assignment.setEmployeeNoSnapshot(member.employeeNo());
+            assignment.setDisplayNameSnapshot(member.displayName());
+            assignment.setDepartmentPathSnapshot(member.departmentPath());
+            entityManager.persist(assignment);
         }
-        assignmentRepository.saveAll(batch);
         assignmentRepository.flush();
-    }
-
-    private Map<String, String> loadDepartmentPaths(List<Employee> employees) {
-        Set<String> departmentIds = employees.stream()
-                .map(Employee::getDepartmentId)
-                .filter(Objects::nonNull)
-                .collect(Collectors.toSet());
-        if (departmentIds.isEmpty()) {
-            return Map.of();
-        }
-        return departmentRepository.findAllById(departmentIds).stream()
-                .collect(Collectors.toMap(Department::getId, Department::getPath));
     }
 
     private String normalizeWizardStep(String step) {
@@ -1212,6 +1279,9 @@ public class ExamService {
 
     private void scoreAttempt(ExamAttempt attempt) {
         List<ExamPaperItem> items = paperItemRepository.findByExamAttemptIdOrderByItemOrderAsc(attempt.getId());
+        if (!attention.completePaper(attempt, items.size())) {
+            throw BusinessException.of(ErrorCode.EXM_SNAPSHOT_MISSING, "试卷明细不完整，暂时无法评分", 409);
+        }
         // Scoring runs for every expiring attempt at once (PERF-03), so both the versions and the
         // answers are fetched in one query each rather than per paper item.
         Map<String, QuestionVersion> versions = questionService.requireVersions(items.stream()
@@ -1230,7 +1300,7 @@ public class ExamService {
             QuestionVersion version = versions.get(item.getQuestionVersionId());
             ExamAnswer answer = answersByItem.get(item.getId());
             List<String> userAnswer = answer == null ? List.of() : JsonHelper.toStringList(answer.getAnswerJson());
-            boolean correct = !userAnswer.isEmpty() && scoringService.isCorrect(version.getType(), version.getStandardAnswer(), userAnswer);
+            boolean correct = !userAnswer.isEmpty() && scoringService.isCorrect(version, userAnswer);
             if (correct) {
                 total = total.add(item.getScore());
             }
@@ -1354,8 +1424,8 @@ public class ExamService {
     private Map<String, Object> employeeExamToDto(Exam exam, String employeeId) {
         Map<String, Object> dto = examToDto(exam);
         ExamScores.Employee history = examScores.employee(exam.getId(), employeeId);
-        Map<String, Object> config = publishedVersionRepository.findById(exam.getPublishedVersionId())
-                .map(version -> JsonHelper.toMap(version.getConfigJson())).orElse(Map.of());
+        var published = publishedVersionRepository.findById(exam.getPublishedVersionId());
+        Map<String, Object> config = published.map(version -> JsonHelper.toMap(version.getConfigJson())).orElse(Map.of());
         putEligibility(dto, exam, history, config);
         ExamAttempt latest = history.latestAttempt();
         if (latest != null) {
@@ -1365,13 +1435,20 @@ public class ExamService {
                 dto.put("employeeVisibleReason", latest.getEmployeeVisibleReason());
             }
         }
-        boolean active = dto.containsKey("activeAttemptId");
-        String participation = "cancelled".equals(exam.getLifecycle()) ? "无需参加"
-                : active ? "进行中" : latest == null ? "未开始"
-                : Boolean.TRUE.equals(dto.get("canStartNewAttempt")) ? "可再考" : "已结束";
-        dto.put("participationStatus", participation);
-        dto.put("participationLabel", participation);
+        String lifecycle = String.valueOf(dto.get("lifecycle"));
+        boolean available = published.isPresent() && history.officialAttempt() != null
+                && exam.getPublishedVersionId().equals(history.officialAttempt().getPublishedVersionId())
+                && canRevealResult(dto, exam, history);
+        var flags = ExamResultVisibility.flags(section(config, "resultPolicy"), available, lifecycle);
+        dto.put("reviewAvailable", List.of("showScore", "showCorrectCount", "showWrongCount", "perItemReviewAllowed")
+                .stream().anyMatch(flag -> ExamResultVisibility.flag(flags, flag))
+                || (ExamResultVisibility.flag(flags, "passConclusionVisible") && ExamScores.passingScore(config) != null));
         return dto;
+    }
+
+    private boolean canRevealResult(Map<String, Object> dto, Exam exam, ExamScores.Employee history) {
+        return "available".equals(dto.get("resultState")) && (!"ended".equals(dto.get("lifecycle"))
+                || (exam.getStopAttemptAt() != null && "normal".equals(exam.getRunStatus()) && history.activeAttempt() == null));
     }
 
     private int remainingAttempts(ExamScores.Employee history, Map<String, Object> config) {
@@ -1382,6 +1459,10 @@ public class ExamService {
 
     private void putEligibility(Map<String, Object> dto, Exam exam, ExamScores.Employee history,
                                 Map<String, Object> config) {
+        String participation = history.participationStatus(String.valueOf(dto.get("lifecycle")));
+        dto.put("participationStatus", participation);
+        dto.put("participationLabel", participation);
+        dto.put("isMakeup", exam.getMakeupOf() != null);
         int remaining = remainingAttempts(history, config);
         dto.put("usedAttempts", history.usedAttempts());
         dto.put("remainingAttempts", remaining);
@@ -1471,9 +1552,7 @@ public class ExamService {
             putEligibility(dto, exam, history, versionConfig);
             ExamResult result = history.result(attempt);
             boolean available = version != null && version.getId().equals(exam.getPublishedVersionId())
-                    && "available".equals(resultState) && ExamScores.valid(attempt, result)
-                    && (!"ended".equals(lifecycle) || (exam.getStopAttemptAt() != null
-                    && "normal".equals(exam.getRunStatus()) && history.activeAttempt() == null));
+                    && ExamScores.valid(attempt, result) && canRevealResult(dto, exam, history);
             Map<String, Object> visibility = ExamResultVisibility.flags(
                     section(versionConfig, "resultPolicy"), available, lifecycle);
             dto.put("visibility", visibility);

@@ -100,10 +100,12 @@ public class QuestionController {
     @GetMapping("/question-banks/{bankId}/questions")
     public ApiResponse<PageDto<Map<String, Object>>> listQuestions(
             @PathVariable String bankId,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(required = false) String categoryId,
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "20") int pageSize
     ) {
-        return ApiResponse.ok(questionService.listQuestions(bankId, page, pageSize), metaFactory.build());
+        return ApiResponse.ok(questionService.listQuestions(bankId, keyword, categoryId, page, pageSize), metaFactory.build());
     }
 
     @PostMapping("/question-banks/{bankId}/questions")

@@ -2,6 +2,7 @@ package com.examsystem;
 
 import com.examsystem.modules.auth.WechatOpenIdResolver;
 import com.examsystem.modules.organization.repository.EmployeeRepository;
+import com.examsystem.modules.practice.entity.WrongBookEntry;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -15,11 +16,14 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -174,6 +178,48 @@ class PracticeMockIntegrationTest {
                         .header("Authorization", "Bearer " + token)
                         .header("Idempotency-Key", UUID.randomUUID().toString()))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("terminated"));
+    }
+
+    @Test
+    void learningReportSeparatesUnansweredAndProtectsSmallGroups() throws Exception {
+        String auth = "Bearer " + token;
+        JsonNode attempt = objectMapper.readTree(mockMvc.perform(post("/mock/attempts")
+                .header("Authorization", auth).header("Idempotency-Key", UUID.randomUUID().toString())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                        {"questionBankId":"qb_demo","questionCount":10,"durationMinutes":15}
+                        """)).andExpect(status().isCreated()).andReturn().getResponse().getContentAsString()).path("data");
+        String url = "/mock/attempts/" + attempt.path("attemptId").asText();
+        String first = attempt.at("/paper/items/0/itemId").asText();
+        mockMvc.perform(put(url + "/answers/" + first).header("Authorization", auth)
+                .contentType(MediaType.APPLICATION_JSON).content("""
+                        {"answer":["B"],"answerVersion":1}
+                        """)).andExpect(status().isOk());
+        mockMvc.perform(post(url + "/submit").header("Authorization", auth)
+                .header("Idempotency-Key", UUID.randomUUID().toString())).andExpect(status().isOk());
+        mockMvc.perform(get("/practice/report").header("Authorization", auth).header("X-Exam-Entry", "public"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.mock.answered").value(1))
+                .andExpect(jsonPath("$.data.mock.unanswered").value(9));
+        mockMvc.perform(get("/admin/learning/summary").header("Authorization", auth)).andExpect(status().isForbidden());
+        mockMvc.perform(get("/admin/learning/summary").header("Authorization", "Bearer " + TestAuthHelper.loginAdmin(mockMvc, objectMapper)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.mock[0].suppressed").value(true))
+                .andExpect(jsonPath("$.data.mock[0].accuracy").doesNotExist());
+    }
+
+    @Test
+    void dueReviewsDoNotReopenClearedMistakes() {
+        var item = new WrongBookEntry();
+        var now = Instant.now();
+        item.recordMistake(now);
+        item.recordMistake(now);
+        for (int interval : new int[]{1, 3, 7}) {
+            item.recordCorrect(now);
+            now = now.plus(interval, ChronoUnit.DAYS);
+            assertThat(item.getReviewDueAt()).isEqualTo(now);
+            assertThat(item.getStatus()).isEqualTo("cleared");
+        }
+        item.recordCorrect(now);
+        assertThat(item.getReviewDueAt()).isNull();
     }
 
     @Test

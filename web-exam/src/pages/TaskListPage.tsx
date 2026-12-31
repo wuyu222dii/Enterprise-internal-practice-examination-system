@@ -117,7 +117,7 @@ export default function TaskListPage() {
             return (
               <li key={id} className="card task-card">
                 <div className="task-heading">
-                  <h3>{title || '考试任务'}</h3>
+                  <h3>{task.isMakeup && '补考 · '}{title || '考试任务'}</h3>
                   {lifecycle !== 'cancelled' && examCode && <span>考试码　{examCode}</span>}
                 </div>
                 <FiveDomainStatus {...task} />

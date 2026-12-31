@@ -23,6 +23,14 @@ public interface WrongBookEntryRepository extends JpaRepository<WrongBookEntry, 
     Page<WrongBookEntry> list(@Param("employee") String employee, @Param("bank") String bank,
                               @Param("history") boolean history, Pageable page);
 
+    @Query("""
+            select w.questionId from WrongBookEntry w join Question q on q.id = w.questionId
+            where w.employeeId = :employee and w.status = 'cleared' and w.reviewDueAt <= :now
+            and q.questionBankId = :bank order by w.reviewDueAt, w.id
+            """)
+    List<String> dueIds(@Param("employee") String employee, @Param("bank") String bank,
+                        @Param("now") java.time.Instant now);
+
     @Query("select w.questionId from WrongBookEntry w where w.employeeId = :employee and w.status = 'pending'")
     List<String> pendingIds(@Param("employee") String employee);
 }

@@ -1,8 +1,23 @@
 import { apiFetch } from './client'
 
+const LIFECYCLE_LABEL: Record<string, string> = {
+  draft: '草稿',
+  notStarted: '未开始',
+  openForAttempt: '开放作答',
+  closing: '收尾中',
+  ended: '已结束',
+  cancelled: '已取消',
+}
+
+export function lifecycleLabel(value?: string | null) {
+  if (!value) return '—'
+  return LIFECYCLE_LABEL[value] ?? value
+}
+
 export interface ExamSummary {
   id: string
   title: string
+  makeupOf?: string | null
   lifecycle: string
   runStatus: string
   resultLocked?: boolean
@@ -20,6 +35,37 @@ export async function publishedExams(selectedId: string) {
     if (exam.lifecycle !== 'draft') items.unshift(exam)
   }
   return items
+}
+
+export interface Assignee {
+  employeeId: string
+  employeeNo: string
+  displayName: string
+  departmentPath: string
+}
+
+export interface MakeupCandidate extends Assignee {
+  status: string
+  active: boolean
+  passed: boolean
+}
+
+export interface Coverage {
+  rootExamId: string
+  assignedCount: number
+  passedCount: number
+  pendingCount: number
+  canMakeup: boolean
+  rounds: Pick<ExamSummary, 'id' | 'title' | 'lifecycle'>[]
+  employees: MakeupCandidate[]
+}
+
+export async function copyExam(examId: string, employeeIds?: string[]) {
+  const { data } = await apiFetch<{ id: string }>(`/admin/exams/${encodeURIComponent(examId)}/copy`, {
+    method: 'POST',
+    body: JSON.stringify(employeeIds ? { makeup: true, employeeIds } : { makeup: false }),
+  })
+  return data.id
 }
 
 export interface AdminAttempt {
@@ -45,6 +91,6 @@ const ATTEMPT_STATUS: Record<string, string> = {
   voided: '已作废',
 }
 
-export function attemptStatusLabel(attempt: AdminAttempt) {
+export function attemptStatusLabel(attempt: Pick<AdminAttempt, 'attemptStatus' | 'voided'>) {
   return attempt.voided ? '已作废' : ATTEMPT_STATUS[attempt.attemptStatus] ?? attempt.attemptStatus
 }

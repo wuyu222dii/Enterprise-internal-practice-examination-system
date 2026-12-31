@@ -113,7 +113,7 @@ export default function ExamBriefPage() {
       {exam && (
         <>
           <header className="page-header">
-            <h1>{title}</h1>
+            <h1>{exam.isMakeup && '补考 · '}{title}</h1>
             {lifecycle !== 'cancelled' && exam.examCode && <p className="page-desc">考试码　{exam.examCode}</p>}
           </header>
           <div className="brief-layout">

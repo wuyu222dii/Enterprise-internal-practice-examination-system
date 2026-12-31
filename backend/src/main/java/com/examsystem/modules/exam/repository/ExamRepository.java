@@ -20,7 +20,10 @@ public interface ExamRepository extends JpaRepository<Exam, String> {
     @Query("select e from Exam e where e.id = (select a.examId from ExamAttempt a where a.id = :attemptId)")
     Optional<Exam> findForReview(@Param("attemptId") String attemptId);
 
-    Page<Exam> findAllByOrderByCreatedAtDesc(Pageable pageable);
+    Page<Exam> findByTitleContainingIgnoreCaseOrExamCodeContainingIgnoreCaseOrderByCreatedAtDescIdAsc(
+            String title, String code, Pageable pageable);
+
+    List<Exam> findByMakeupOfAndPublishedVersionIdIsNotNullOrderByCreatedAtAsc(String id);
 
     List<Exam> findByLifecycleAndRunStatus(String lifecycle, String runStatus);
 

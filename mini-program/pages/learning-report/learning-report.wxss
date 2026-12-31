@@ -1,0 +1,16 @@
+.metrics, .range, .plot { display: flex; }
+.metrics { margin: 16px 0; color: var(--soft); font-size: 14px; }
+.metrics > view { flex: 1; text-align: center; }
+.metrics > view + view { border-left: 1px solid var(--line); }
+.metric { color: var(--blue); font-size: 24px; font-weight: 700; }
+.range button { padding: 5px 10px; font-size: 14px; border-color: transparent; color: var(--soft); }
+.range .selected { background: var(--tint); color: var(--blue); }
+.plot { height: 96px; margin: 18px 0 4px; border-bottom: 1px solid var(--line); }
+.column { flex: 1; height: 100%; display: flex; align-items: flex-end; justify-content: center; border-radius: 5px 5px 0 0; }
+.bar { width: 68%; max-width: 24px; min-height: 3px; background: #6d9bee; border-radius: 4px 4px 0 0; }
+.focused { background: var(--tint); }
+.focused .bar { background: var(--blue); }
+.axis { color: var(--soft); font-size: 12px; }
+.detail { text-align: center; color: var(--blue); font-size: 14px; margin-top: 8px; }
+.review-row, .score { padding: 12px 0; border-bottom: 1px solid var(--line); }
+.review-row button { margin: 0; }

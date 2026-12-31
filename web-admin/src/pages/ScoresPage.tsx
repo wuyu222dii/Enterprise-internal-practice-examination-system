@@ -2,6 +2,7 @@ import { Fragment, useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { ApiError, apiDownload, apiFetch } from '../api/client'
 import { attemptStatusLabel, publishedExams, type AdminAttempt, type ExamSummary } from '../api/exams'
+import { AnalysisReport, CoverageReport } from '../ExamReports'
 import ExamStats, { type ExamStatsData } from '../ExamStats'
 import { formatEnterpriseTime } from '../formatTime'
 
@@ -153,6 +154,9 @@ export default function ScoresPage() {
   const cancelled = summary?.lifecycle === 'cancelled'
   const ready = summary?.examId === examId && scores?.page === page
   const canExport = ready && (!summary.resultLocked || cancelled)
+  const canAnalyze = ready && !summary.resultLocked && summary.lifecycle === 'ended'
+  const view = canAnalyze ? params.get('view') : null
+  const report = view === 'analysis' || view === 'coverage' ? view : null
 
   async function handleExport() {
     if (!examId || !canExport || exporting) return
@@ -232,7 +236,7 @@ export default function ScoresPage() {
             setRefresh(value => value + 1)
           }}>刷新成绩</button>
           <button type="button" className="btn-primary" onClick={handleExport} disabled={!canExport || exporting}>
-            {exporting ? '正在导出…' : pendingJob ? '继续查询并下载' : cancelled ? '导出历史记录' : '导出 Excel'}
+            {exporting ? '正在导出…' : pendingJob ? '继续查询并下载' : cancelled ? '导出历史记录' : '导出本场成绩 Excel'}
           </button>
           {examId && <Link to={`/monitor?examId=${examId}`}>考试监控</Link>}
         </div>
@@ -250,6 +254,18 @@ export default function ScoresPage() {
               <ExamStats data={summary} />
             </details>
           </section>
+          {canAnalyze && (
+            <nav className="report-switcher" aria-label="成绩报表视图">
+              <Link aria-current={!report ? 'page' : undefined} to={`/scores?examId=${examId}`}>员工成绩</Link>
+              <Link aria-current={report === 'analysis' ? 'page' : undefined} to={`/scores?examId=${examId}&view=analysis`}>考试分析</Link>
+              <Link aria-current={report === 'coverage' ? 'page' : undefined} to={`/scores?examId=${examId}&view=coverage`}>达标与补考</Link>
+            </nav>
+          )}
+          {report ? (
+            <section className="card" key={examId}>
+              {report === 'analysis' ? <AnalysisReport examId={examId} /> : <CoverageReport examId={examId} />}
+            </section>
+          ) : (
           <section className="card">
             <h2>员工成绩 <small>共 {scores.total} 人</small></h2>
             <p className="page-desc">点计入成绩的次数可直接查看试卷。展开全部尝试，比较历次作答。</p>
@@ -305,6 +321,7 @@ export default function ScoresPage() {
               setParams({ examId, page: String(next) })
             }} />
           </section>
+          )}
         </>
       )}
     </div>

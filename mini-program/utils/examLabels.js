@@ -96,6 +96,19 @@ function examResultView(data) {
   return { notice, summary: parts.join(' · '), canReview: !!canReview }
 }
 
+function taskReminder(exam, now = Date.now()) {
+  if (exam.lifecycle === 'cancelled') return '考试已取消，请查看说明'
+  if (exam.runStatus === 'paused' || exam.resultLocked || exam.activeAttemptId) return ''
+  const notices = exam.isMakeup && !exam.latestAttemptId && (exam.lifecycle === 'notStarted' || exam.canStartNewAttempt) ? ['补考安排'] : []
+  if (exam.reviewAvailable) notices.push('已开放考试结果')
+  if (exam.lifecycle === 'notStarted') {
+    notices.push(Date.parse(exam.openStartAt) - now <= 1800000 ? '即将开考' : '新考试安排')
+  } else if (exam.canStartNewAttempt && !exam.latestAttemptId) {
+    notices.push(Date.parse(exam.stopAttemptAt) - now <= 1800000 ? '即将停止新开卷' : '请在内网电脑参加')
+  }
+  return notices.join(' · ')
+}
+
 function taskSummary(exam) {
   const { formatEnterpriseTime } = require('./formatTime')
   const upcoming = exam.lifecycle === 'notStarted'
@@ -112,6 +125,7 @@ function taskSummary(exam) {
   return {
     id: exam.id || exam.examId, title: exam.title, status, cancelled,
     examCode: !cancelled && exam.examCode || '',
+    reminder: taskReminder(exam),
     domain: examDomain(exam),
     statusHint: examStatusHint(exam),
     timeLabel: time && !cancelled ? (upcoming ? '开始 ' : '停止开卷 ') + time : '',

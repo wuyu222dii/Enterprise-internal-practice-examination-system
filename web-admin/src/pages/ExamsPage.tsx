@@ -1,10 +1,10 @@
 import Dialog from '../Dialog'
 import { useEffect, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { apiFetch } from '../api/client'
 import { FiveDomainStatus } from '../FiveDomainStatus'
 import { ENTERPRISE_TIMEZONE, enterpriseDateTime, formatEnterpriseTime } from '../formatTime'
-import type { ExamSummary } from '../api/exams'
+import { copyExam, type ExamSummary } from '../api/exams'
 
 interface ExamRow extends ExamSummary {
   description: string | null
@@ -46,6 +46,8 @@ export default function ExamsPage() {
   const [revising, setRevising] = useState(false)
 
   const [filter, setFilter] = useState('')
+  const [copying, setCopying] = useState('')
+  const navigate = useNavigate()
   const revisionsRequest = useRef(0)
   const [refresh, setRefresh] = useState(0)
 
@@ -58,17 +60,45 @@ export default function ExamsPage() {
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
-    apiFetch<PagedExams>(`/admin/exams?page=${page}&pageSize=50`, { signal })
+    const query = new URLSearchParams({ page: String(page), pageSize: '50' })
+    if (filter.trim()) query.set('keyword', filter.trim())
+    apiFetch<PagedExams>(`/admin/exams?${query}`, { signal })
       .then(({ data, meta }) => {
         if (signal.aborted) return
         setTimeZone(meta.timezone)
         setExams(data.items)
         setTotal(data.total)
       })
-      .catch(err => { if (!signal.aborted) setError(err instanceof Error ? err.message : '加载考试列表失败') })
+      .catch(err => {
+        if (signal.aborted) return
+        setTotal(0)
+        setExams([])
+        setError(err instanceof Error ? err.message : '加载考试列表失败')
+      })
       .finally(() => { if (!signal.aborted) setLoading(false) })
     return () => controller.abort()
-  }, [page, refresh])
+  }, [page, refresh, filter])
+
+  function search(value: string) {
+    setFilter(value)
+    setSuccess('')
+    changePage(1)
+  }
+
+  async function duplicate(id: string) {
+    if (copying) return
+    setCopying(id)
+    setError('')
+    setSuccess('')
+    try {
+      const next = await copyExam(id)
+      navigate(`/exams/${next}/wizard`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '复制失败，请重试。')
+    } finally {
+      setCopying('')
+    }
+  }
 
   function openCancel(exam: ExamRow) {
     setCancelTarget(exam)
@@ -145,12 +175,11 @@ export default function ExamsPage() {
     return Boolean(exam.publishedVersionId) && exam.lifecycle !== 'draft'
   }
 
-  const shown = exams.filter(exam => [exam.title, exam.examCode].some(v => v?.toLowerCase().includes(filter.trim().toLowerCase())))
   return (
     <div className="page">
       <header className="page-header">
         <h1>考试管理</h1>
-        <p className="page-desc">草稿可继续配置，发布后仅能修订考试说明。</p>
+        <p className="page-desc">复制考试会新建独立草稿。需要关联原考试时，请从成绩报表安排补考。</p>
       </header>
 
       {error && <p className="form-error" role="alert">{error}</p>}
@@ -159,16 +188,15 @@ export default function ExamsPage() {
       <section className="card">
         <div className="filter-box">
           <h2>考试列表 <small>共 {total} 场</small></h2>
-          <input type="search" placeholder="搜索本页考试名或考试码" aria-label="搜索本页考试" value={filter} onChange={e => setFilter(e.target.value)} />
+          <input type="search" placeholder="搜索考试名或考试码" aria-label="搜索全部考试" value={filter} onChange={e => search(e.target.value)} />
+          {filter && <button type="button" className="btn-text" onClick={() => search('')}>清除筛选</button>}
           {error && <button onClick={() => { setError(''); setLoading(true); setRefresh(value => value + 1) }}>刷新</button>}
           <Link to="/exams/wizard" className="btn-primary">创建考试</Link>
         </div>
         {loading ? (
           <p>加载中…</p>
         ) : exams.length === 0 ? (
-          <p className="page-desc">{error ? '考试列表未加载' : '暂无考试，点击「创建考试」开始配置。'}</p>
-        ) : !shown.length ? (
-          <p>本页没有匹配考试，<button className="btn-text" onClick={() => setFilter('')}>清除筛选</button></p>
+          <p className="page-desc">{error ? '考试列表未加载' : filter.trim() ? '未找到匹配考试。' : '暂无考试，点击「创建考试」开始配置。'}</p>
         ) : (
           <table className="data-table exams-table">
             <thead>
@@ -181,10 +209,11 @@ export default function ExamsPage() {
               </tr>
             </thead>
             <tbody>
-              {shown.map((exam) => (
+              {exams.map((exam) => (
                 <tr key={exam.id}>
                   <td>
                     <strong>{exam.title}</strong>
+                    {exam.makeupOf && <Link className="sub-line" to={`/scores?examId=${exam.makeupOf}&view=coverage`}>补考 · 查看原场达标情况</Link>}
                     {exam.reviewRequired && <p className="sub-line danger">需核对 · {exam.reviewReason}</p>}
                   </td>
                   <td className="exam-code">{exam.examCode || '—'}</td>
@@ -201,6 +230,10 @@ export default function ExamsPage() {
                     <div className="window">停止　{enterpriseDateTime(exam.stopAttemptAt, timeZone || ENTERPRISE_TIMEZONE).replace('T', ' ') || '未设置'}</div>
                   </td>
                   <td>
+                    <button type="button" className="btn-text" onClick={() => void duplicate(exam.id)} disabled={!!copying}>
+                      {copying === exam.id ? '复制中…' : '复制考试'}
+                    </button>
+                    <br />
                     {exam.lifecycle === 'draft' && (
                       <Link to={`/exams/${exam.id}/wizard`}>继续配置</Link>
                     )}
@@ -217,6 +250,9 @@ export default function ExamsPage() {
                         <Link to={`/monitor?examId=${exam.id}`}>监控</Link>
                         {' · '}
                         <Link to={`/scores?examId=${exam.id}`}>成绩</Link>
+                        {exam.lifecycle === 'ended' && !exam.resultLocked && (
+                          <><br /><Link to={`/scores?examId=${exam.id}&view=coverage`}>达标与补考</Link></>
+                        )}
                       </>
                     )}
                     {exam.lifecycle !== 'cancelled' && exam.lifecycle !== 'draft' && (

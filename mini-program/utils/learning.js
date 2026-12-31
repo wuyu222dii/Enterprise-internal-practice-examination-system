@@ -57,7 +57,7 @@ function endPractice(id, done) {
 
 function practiceProgress(session) {
   if (!session?.id) return null
-  const names = { sequential: '顺序练习', random: '随机练习', targeted: '专项练习', wrongBook: '错题练习' }
+  const names = { sequential: '顺序练习', random: '随机练习', targeted: '专项练习', wrongBook: '错题练习', review: '间隔复习' }
   const { id, currentIndex, questionCount, mode } = session
   return {
     id, currentIndex, questionCount,

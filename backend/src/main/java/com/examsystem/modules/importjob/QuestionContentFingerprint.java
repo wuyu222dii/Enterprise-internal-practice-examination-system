@@ -1,6 +1,7 @@
 package com.examsystem.modules.importjob;
 
 import com.examsystem.common.JsonHelper;
+import com.examsystem.modules.scoring.ScoringService;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -25,7 +26,8 @@ final class QuestionContentFingerprint {
     }
 
     static String answerKey(String type, List<String> answers) {
-        if ("essay".equals(type)) return JsonHelper.toJson(answers);
+        if ("essay".equals(type)) return JsonHelper.toJson(answers.stream()
+                .map(ScoringService::normalizeEssay).distinct().sorted().toList());
         return JsonHelper.toJson(answers.stream().map(a -> a.strip().toUpperCase(Locale.ROOT))
                 .distinct().sorted().toList());
     }

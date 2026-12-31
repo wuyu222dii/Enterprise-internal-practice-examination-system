@@ -13,6 +13,7 @@ interface QuestionDto {
   knowledgePointId?: string | null
   status: string
   latestVersionId?: string
+  currentVersion?: QuestionVersionDto
 }
 
 interface QuestionVersionDto {
@@ -100,7 +101,6 @@ export default function QuestionsPage() {
   const [questions, setQuestions] = useState<QuestionDto[]>([])
   const [categories, setCategories] = useState<CategoryDto[]>([])
   const [knowledgePoints, setKnowledgePoints] = useState<KnowledgePointDto[]>([])
-  const [versions, setVersions] = useState<Record<string, QuestionVersionDto>>({})
   const [error, setError] = useState('')
   const [categoryId, setCategoryId] = useState('')
   const [knowledgePointId, setKnowledgePointId] = useState('')
@@ -108,7 +108,7 @@ export default function QuestionsPage() {
   const [stem, setStem] = useState('')
   const [optionRows, setOptionRows] = useState<OptionRow[]>(defaultOptions('singleChoice'))
   const [answerKeys, setAnswerKeys] = useState<string[]>(['A'])
-  const [referenceAnswer, setReferenceAnswer] = useState('')
+  const [referenceAnswers, setReferenceAnswers] = useState([''])
   const [difficulty, setDifficulty] = useState('medium')
   const [explanation, setExplanation] = useState('')
   const [defaultScore, setDefaultScore] = useState('1')
@@ -127,11 +127,10 @@ export default function QuestionsPage() {
   const [copying, setCopying] = useState(false)
   const kpRequest = useRef(0)
   const copyRequest = useRef(0)
-  const categoryIdRef = useRef('')
+  const [categoryError, setCategoryError] = useState('')
 
   const isEssay = type === 'essay'
   const isMultiple = type === 'multipleChoice'
-  useEffect(() => { categoryIdRef.current = categoryId }, [categoryId])
 
   const loadKnowledgePoints = useCallback(async (selectedCategoryId: string, signal?: AbortSignal) => {
     const current = ++kpRequest.current
@@ -154,40 +153,38 @@ export default function QuestionsPage() {
     }
   }, [])
 
-  const read = useCallback(async (signal: AbortSignal) => {
+  const readCategories = useCallback(async (signal: AbortSignal) => {
     if (!bankId) return
     try {
-      const [questionsRes, categoriesRes] = await Promise.all([
-        apiFetch<PagedQuestions>(`/question-banks/${bankId}/questions?page=${page}&pageSize=50`, { signal }),
-        apiFetch<CategoryDto[]>(`/question-banks/${bankId}/categories`, { signal }),
-      ])
+      const { data } = await apiFetch<CategoryDto[]>(`/question-banks/${bankId}/categories`, { signal })
       if (signal.aborted) return
-      setQuestions(questionsRes.data.items)
-      setTotal(questionsRes.data.total)
-      setCategories(categoriesRes.data)
-      const nextCategory = categoriesRes.data[0]?.id || ''
-      setCategoryId((prev) => prev || nextCategory)
-      await loadKnowledgePoints(categoryIdRef.current || nextCategory, signal)
-      if (signal.aborted) return
+      setCategoryError('')
+      setCategories(data)
+      setCategoryId(data[0]?.id || '')
+      await loadKnowledgePoints(data[0]?.id || '', signal)
+    } catch (err) {
+      if (!signal.aborted) setCategoryError(err instanceof Error ? err.message : '加载分类失败')
+    }
+  }, [bankId, loadKnowledgePoints])
+  const taxonomy = usePageLoad(readCategories)
 
-      const versionMap: Record<string, QuestionVersionDto> = {}
-      await Promise.all(
-        questionsRes.data.items
-          .filter((q) => q.latestVersionId)
-          .map(async (q) => {
-            const { data } = await apiFetch<QuestionVersionDto>(
-              `/question-versions/${q.latestVersionId}`, { signal },
-            )
-            versionMap[q.id] = data
-          }),
-      )
-      if (!signal.aborted) setVersions(versionMap)
+  const read = useCallback(async (signal: AbortSignal) => {
+    if (!bankId) return
+    const params = new URLSearchParams({ page: String(page), pageSize: '50' })
+    if (query.trim()) params.set('keyword', query.trim())
+    if (filterCategory) params.set('categoryId', filterCategory)
+    try {
+      const { data } = await apiFetch<PagedQuestions>(`/question-banks/${bankId}/questions?${params}`, { signal })
+      if (signal.aborted) return
+      setQuestions(data.items)
+      setTotal(data.total)
     } catch (err) {
       if (signal.aborted) return
       setError(err instanceof Error ? err.message : '加载失败')
       setQuestions([])
+      setTotal(0)
     }
-  }, [bankId, loadKnowledgePoints, page])
+  }, [bankId, filterCategory, page, query])
 
   const { loading, reload } = usePageLoad(read)
 
@@ -200,7 +197,7 @@ export default function QuestionsPage() {
     setType(next)
     setOptionRows(defaultOptions(next))
     setAnswerKeys(next === 'essay' ? [] : ['A'])
-    setReferenceAnswer('')
+    setReferenceAnswers([''])
   }
 
   function updateOption(index: number, field: keyof OptionRow, value: string) {
@@ -234,7 +231,7 @@ export default function QuestionsPage() {
       type,
       stem: stem.trim(),
       options: isEssay ? [] : optionRows,
-      standardAnswer: isEssay ? [referenceAnswer.trim()] : answerKeys,
+      standardAnswer: isEssay ? referenceAnswers.map(value => value.trim()) : answerKeys,
       difficulty,
       explanation: explanation.trim() || undefined,
       defaultScore: Number.isFinite(score) && score > 0 ? score : 1,
@@ -302,8 +299,12 @@ export default function QuestionsPage() {
       setError('请填写题干')
       return
     }
-    if (isEssay && !referenceAnswer.trim()) {
-      setError('请填写参考答案')
+    if (isEssay && referenceAnswers.some(value => !value.trim())) {
+      setError('请填写所有参考答案，或移除多余的空白项')
+      return
+    }
+    if (isEssay && new Set(referenceAnswers.map(value => value.trim().replace(/\s+/g, ' '))).size !== referenceAnswers.length) {
+      setError('合并连续空白后有重复的参考答案，请移除重复项')
       return
     }
     if (!isEssay && (optionRows.length < 2 || optionRows.some((row) => !row.text.trim()))) {
@@ -343,7 +344,7 @@ export default function QuestionsPage() {
       }
       setEditorOpen(false)
       setStem('')
-      setReferenceAnswer('')
+      setReferenceAnswers([''])
       setExplanation('')
       setDefaultScore('1')
       setOptionRows(defaultOptions(type))
@@ -357,9 +358,21 @@ export default function QuestionsPage() {
   }
 
   async function startRevise(question: QuestionDto) {
-    const current = versions[question.id]
-    if (!current) return
+    const versionId = question.currentVersion?.id ?? question.latestVersionId
+    if (!versionId || busyQuestionId || submitting) return
     if (stem.trim() && !await confirmAction('切换题目会清空尚未发布的题干和选项。', '继续修订')) return
+    setBusyQuestionId(question.id)
+    setError('')
+    let current: QuestionVersionDto
+    try {
+      const { data } = await apiFetch<QuestionVersionDto>(`/question-versions/${encodeURIComponent(versionId)}`)
+      current = data
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '读取题目详情失败')
+      return
+    } finally {
+      setBusyQuestionId('')
+    }
     setEditorOpen(true)
     setReviseQuestionId(question.id)
     setCategoryId(question.categoryId)
@@ -374,10 +387,10 @@ export default function QuestionsPage() {
     )
     if (current.type === 'essay') {
       setAnswerKeys([])
-      setReferenceAnswer(current.standardAnswer?.[0] ?? '')
+      setReferenceAnswers(current.standardAnswer?.length ? current.standardAnswer : [''])
     } else {
       setAnswerKeys(current.standardAnswer ?? ['A'])
-      setReferenceAnswer('')
+      setReferenceAnswers([''])
     }
     await loadKnowledgePoints(question.categoryId)
     document.getElementById('question-editor')?.focus()
@@ -491,9 +504,6 @@ export default function QuestionsPage() {
     if (error && !copyQuestion) document.getElementById('question-error')?.focus()
   }, [error, copyQuestion])
 
-  const shown = questions.filter(q =>
-    (!filterCategory || q.categoryId === filterCategory) &&
-    (!query.trim() || versions[q.id]?.stem?.toLowerCase().includes(query.trim().toLowerCase())))
   return (
     <div className="page">
       <header className="page-header">
@@ -512,7 +522,8 @@ export default function QuestionsPage() {
 
       {error && !copyQuestion && <p className="form-error" role="alert" id="question-error" tabIndex={-1}>{error}</p>}
 
-      <section className="card" hidden={!categoryOpen && (loading || categories.length > 0)}>
+      {categoryError && <p className="form-error" role="alert">{categoryError} <button type="button" onClick={taxonomy.reload}>重试</button></p>}
+      <section className="card" hidden={!categoryOpen && (taxonomy.loading || categories.length > 0)}>
         <h2>分类与知识点</h2>
         <form className="inline-form" onSubmit={handleCreateCategory}>
           <label>
@@ -632,19 +643,29 @@ export default function QuestionsPage() {
             </label>
 
             {isEssay ? (
-              <label className="field-block">
-                参考答案
-                <textarea
-                  rows={4}
-                  value={referenceAnswer}
-                  onChange={(e) => setReferenceAnswer(e.target.value)}
-                  placeholder="请输入参考答案，支持多行"
-                  required
-                />
-                <span className="field-hint">
-                  解答题暂无选项。当前按去空白后精确比对评分，人工阅卷尚未开放。
-                </span>
-              </label>
+              <fieldset className="paper-mode">
+                <legend>解答题参考答案</legend>
+                <p className="field-hint">每条答案支持换行。去除首尾空白、合并连续空白后，与任意一条完全一致即得分。</p>
+                {referenceAnswers.map((answer, index) => (
+                  <div className="option-editor-row" key={index}>
+                    <label className="option-text-input">
+                      参考答案 {index + 1}
+                      <textarea
+                        rows={2}
+                        value={answer}
+                        onChange={e => setReferenceAnswers(all => all.map((value, i) => i === index ? e.target.value : value))}
+                        placeholder="请输入一条完整答案"
+                        required
+                      />
+                    </label>
+                    {referenceAnswers.length > 1 && (
+                      <button type="button" className="btn-text danger" aria-label={`移除参考答案 ${index + 1}`}
+                        onClick={() => setReferenceAnswers(all => all.filter((_, i) => i !== index))}>移除</button>
+                    )}
+                  </div>
+                ))}
+                <button type="button" className="btn-secondary" onClick={() => setReferenceAnswers(all => [...all, ''])}>添加等价答案</button>
+              </fieldset>
             ) : (
               <div className="field-block">
                 <span className="field-legend">选项与标准答案</span>
@@ -720,7 +741,7 @@ export default function QuestionsPage() {
                   onClick={() => {
                     setReviseQuestionId('')
                     setStem('')
-                    setReferenceAnswer('')
+                    setReferenceAnswers([''])
                     setExplanation('')
                     setDefaultScore('1')
                   }}
@@ -736,12 +757,12 @@ export default function QuestionsPage() {
       <section className="card">
         <div className="filter-box">
           <h2>题目列表 <small>共 {total} 题</small></h2>
-          <select aria-label="筛选本页分类" value={filterCategory} onChange={e => setFilterCategory(e.target.value)}>
-            <option value="">本页全部分类</option>
+          <select aria-label="按分类筛选" value={filterCategory} onChange={e => { setFilterCategory(e.target.value); changePage(1) }}>
+            <option value="">全部分类</option>
             {categories.map(category => <option value={category.id} key={category.id}>{category.name}</option>)}
           </select>
-          <input type="search" aria-label="搜索本页题干" placeholder="搜索本页题干" value={query} onChange={e => setQuery(e.target.value)} />
-          {(query || filterCategory) && <button type="button" className="btn-text" onClick={() => {setQuery(''); setFilterCategory('')}}>清除筛选</button>}
+          <input type="search" aria-label="搜索题干" placeholder="在此题库搜索题干" value={query} onChange={e => { setQuery(e.target.value); changePage(1) }} />
+          {(query || filterCategory) && <button type="button" className="btn-text" onClick={() => {setQuery(''); setFilterCategory(''); changePage(1)}}>清除筛选</button>}
           {error && <button onClick={() => { setError(''); void reload() }}>重试</button>}
         </div>
         {loading ? (
@@ -758,8 +779,8 @@ export default function QuestionsPage() {
               </tr>
             </thead>
             <tbody>
-              {shown.map((q) => {
-                const v = versions[q.id]
+              {questions.map((q) => {
+                const v = q.currentVersion
                 return (
                   <tr key={q.id}>
                     <td>{TYPE_LABELS[v?.type ?? ''] ?? v?.type ?? '—'}</td>
@@ -767,7 +788,7 @@ export default function QuestionsPage() {
                     <td>{DIFFICULTY_LABELS[v?.difficulty ?? ''] ?? v?.difficulty ?? '—'}</td>
                     <td>{q.status === 'active' ? '启用' : '停用'}</td>
                     <td>
-                      <button type="button" className="btn-text" onClick={() => void startRevise(q)}>
+                      <button type="button" className="btn-text" disabled={!!busyQuestionId || submitting || !(v?.id || q.latestVersionId)} onClick={() => void startRevise(q)}>
                         修订新版本
                       </button>
                       <button type="button" className="btn-text" onClick={() => void openCopy(q)}>
@@ -788,9 +809,9 @@ export default function QuestionsPage() {
                   </tr>
                 )
               })}
-              {shown.length === 0 && (
+              {questions.length === 0 && (
                 <tr>
-                  <td colSpan={5}>{filterCategory || query ? '本页无匹配题目' : error ? '题目未加载' : '暂无题目'}</td>
+                  <td colSpan={5}>{error ? '题目未加载' : filterCategory || query ? '未找到匹配题目' : '暂无题目'}</td>
                 </tr>
               )}
             </tbody>
@@ -822,7 +843,13 @@ export default function QuestionsPage() {
                     <td>{item.categoryName ?? '未留存'}</td>
                     <td>{item.knowledgePointName ?? '—'}</td>
                     <td>{TYPE_LABELS[item.type] ?? item.type}</td>
-                    <td className="stem-cell">{item.stem}</td>
+                    <td className="stem-cell">{item.stem}
+                      {item.type === 'essay' && !!item.standardAnswer?.length && (
+                        <details><summary>参考答案 · 任一即可</summary><ol className="answer-list">
+                          {item.standardAnswer.map((answer, i) => <li key={i}>{answer}</li>)}
+                        </ol></details>
+                      )}
+                    </td>
                     <td>{formatEnterpriseTime(item.createdAt)}</td>
                   </tr>
                 ))}

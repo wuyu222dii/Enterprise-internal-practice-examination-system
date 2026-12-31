@@ -182,7 +182,7 @@ public class PracticeService {
             throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "请提交当前练习的下一道未答题", 422);
         }
         QuestionVersion version = questionService.requireVersion(questionVersionId);
-        boolean correct = scoringService.isCorrect(version.getType(), version.getStandardAnswer(), answer);
+        boolean correct = scoringService.isCorrect(version, answer);
         PracticeAnswer submitted = new PracticeAnswer();
         submitted.setId(IdGenerator.newId("pa"));
         submitted.setPracticeSessionId(sessionId);
@@ -271,6 +271,14 @@ public class PracticeService {
                 if (pool.isEmpty()) throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "本轮已完成，请确认重新开始", 422);
                 return pool;
             }
+            case "review" -> {
+                Map<String, Candidate> enabled = pool.stream()
+                        .collect(Collectors.toMap(Candidate::getQuestionId, item -> item));
+                List<Candidate> due = wrongBookRepository.dueIds(employeeId, request.questionBankId(), Instant.now())
+                        .stream().filter(enabled::containsKey).limit(50).map(enabled::get).toList();
+                if (due.isEmpty()) throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "当前没有到期的可复习题目", 422);
+                return due;
+            }
             case "wrongBook" -> {
                 Set<String> pending = Set.copyOf(wrongBookRepository.pendingIds(employeeId));
                 pool.removeIf(c -> !pending.contains(c.getQuestionId()));
@@ -337,7 +345,7 @@ public class PracticeService {
     private void updateWrongBook(String employeeId, QuestionVersion version, boolean correct) {
         WrongBookEntry entry = wrongBookRepository.findByEmployeeIdAndQuestionId(employeeId, version.getQuestionId()).orElse(null);
         if (correct) {
-            if (entry != null) entry.setStatus("cleared");
+            if (entry != null) entry.recordCorrect(Instant.now());
             return;
         }
         if (entry == null) {
@@ -408,6 +416,7 @@ public class PracticeService {
         dto.put("updatedAt", entry.getUpdatedAt());
         dto.put("questionId", entry.getQuestionId());
         dto.put("wrongCount", entry.getWrongCount());
+        dto.put("reviewDueAt", entry.getReviewDueAt());
         dto.put("lastWrongAt", entry.getLastWrongAt());
         QuestionVersion version = questionService.requireVersion(entry.getQuestionVersionId());
         Question question = questionService.requireQuestion(entry.getQuestionId());

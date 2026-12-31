@@ -73,7 +73,7 @@ public class ReportService {
 
     public Map<String, Object> getScoreSummary(String examId) {
         SecurityUtils.requireAdmin();
-        return examService.getMonitor(examId);
+        return examService.getScoreSummary(examId);
     }
 
     public PageDto<Map<String, Object>> listEmployeeScores(String examId, int page, int pageSize) {
@@ -123,6 +123,10 @@ public class ReportService {
                 || internalReason == null || internalReason.isBlank()) {
             throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "须分别填写员工可见说明和管理员内部原因", 422);
         }
+        // Keep eligibility for linked rounds stable while a score is being voided.
+        Exam exam = examRepository.findLockedById(examId)
+                .orElseThrow(() -> BusinessException.of(ErrorCode.NOT_FOUND, "考试不存在", 404));
+        if (exam.getMakeupOf() != null) examRepository.findLockedById(exam.getMakeupOf()).orElseThrow();
         ExamAttempt attempt = attemptRepository.findLockedById(attemptId)
                 .orElseThrow(() -> BusinessException.of(ErrorCode.NOT_FOUND, "尝试不存在", 404));
         if (!examId.equals(attempt.getExamId())) {
@@ -134,13 +138,16 @@ public class ReportService {
         if ("submitting".equals(attempt.getAttemptStatus())) {
             throw BusinessException.of(ErrorCode.SCR_SUBMIT_IN_PROGRESS, "交卷处理中，请等待评分完成后再作废", 409);
         }
-        Exam exam = exam(examId);
         if (exam.isResultLocked() || "cancelled".equals(exam.getLifecycle())
                 || !List.of("inProgress", "completed").contains(attempt.getAttemptStatus())) {
             throw BusinessException.of(ErrorCode.SCR_ATTEMPT_NOT_VOIDABLE, "当前状态不可作废", 409);
         }
         Map<String, Object> before = Map.of("attemptStatus", attempt.getAttemptStatus(), "voided", attempt.isVoided());
         var prior = scores.employee(examId, attempt.getEmployeeId()).officialAttempt();
+        if (attempt.isAttentionFlag()) {
+            attempt.setAttentionReason(null);
+            auditService.log("attempt.attention.clear", "ExamAttempt", attemptId, null, Map.of("examId", examId), "管理员作废");
+        }
         attempt.setVoided(true);
         attempt.setVoidReason(internalReason);
         attempt.setEmployeeVisibleReason(employeeVisibleReason);
@@ -264,6 +271,8 @@ public class ReportService {
         row.put("attemptNumber", attempt.getAttemptNumber());
         row.put("attemptStatus", attempt.getAttemptStatus());
         row.put("voided", attempt.isVoided());
+        row.put("attentionFlag", attempt.isAttentionFlag());
+        row.put("attentionReason", attempt.getAttentionReason());
         row.put("startedAt", attempt.getStartedAt());
         row.put("submittedAt", attempt.getSubmittedAt());
         row.put("employeeVisibleReason", attempt.getEmployeeVisibleReason());

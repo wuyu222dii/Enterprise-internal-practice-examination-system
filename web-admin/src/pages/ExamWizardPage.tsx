@@ -1,7 +1,9 @@
 import { confirmAction } from '../confirmAction'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { apiFetch } from '../api/client'
+import { ApiError, apiFetch } from '../api/client'
+import { MakeupRoster, Roster } from '../ExamReports'
+import type { Assignee } from '../api/exams'
 import { enterpriseDateTime, enterpriseInstant, ENTERPRISE_TIMEZONE } from '../formatTime'
 
 interface QuestionBankSummary {
@@ -56,6 +58,7 @@ interface BasicSettings {
 }
 
 interface ExamDraft extends BasicSettings {
+  makeupOf?: string
   lifecycle: string
   wizardConfig: {
     basic?: BasicSettings
@@ -97,6 +100,48 @@ interface PreflightResult {
   ready: boolean
   passed: boolean
   issues: PreflightIssue[]
+  previewToken: string
+  assignees: Assignee[]
+  invalidAssignees: string[]
+  duplicateAssignees: string[]
+  reusedQuestions: { versionId: string; stem: string }[]
+}
+
+function ReusedQuestions({ questions }: { questions: PreflightResult['reusedQuestions'] }) {
+  const [filter, setFilter] = useState('')
+  const [limit, setLimit] = useState(20)
+  const needle = filter.trim().toLowerCase()
+  const matches = questions.filter(row => !needle || row.stem.toLowerCase().includes(needle) || row.versionId.toLowerCase().includes(needle))
+  return (
+    <details>
+      <summary>核对已公开题目（{questions.length} 道）</summary>
+      <input type="search" placeholder="题干或版本编号" aria-label="查找已公开题目" value={filter}
+        onKeyDown={e => { if (e.key === 'Enter') e.preventDefault() }}
+        onChange={e => { setFilter(e.target.value); setLimit(20) }}/>
+      {!matches.length && <p className="stub-note">没有匹配题目。</p>}
+      <ol className="answer-list roster-scroll">
+        {matches.slice(0, limit).map(row => <li key={row.versionId}>{row.stem} <small className="sub-line">{row.versionId}</small></li>)}
+      </ol>
+      {limit < matches.length && <button type="button" onClick={() => setLimit(limit + 20)}>查看更多（{limit}/{matches.length}）</button>}
+    </details>
+  )
+}
+
+function rosterChanges(before: Assignee[], after: Assignee[]) {
+  const earlier = new Map(before.map(row => [row.employeeId, row]))
+  const added: string[] = []
+  const updated: string[] = []
+  for (const person of after) {
+    const last = earlier.get(person.employeeId)
+    if (!last) added.push(person.employeeNo)
+    else if (last.departmentPath !== person.departmentPath || last.displayName !== person.displayName || last.employeeNo !== person.employeeNo) updated.push(person.employeeNo)
+    earlier.delete(person.employeeId)
+  }
+  return [
+    added.length ? '新增 ' + added.join('、') : '',
+    earlier.size ? '移除 ' + [...earlier.values()].map(item => item.employeeNo).join('、') : '',
+    updated.length ? '信息变动 ' + updated.join('、') : '',
+  ].filter(Boolean).join('。')
 }
 
 const STEPS = ['基本信息', '组卷', '应考人员', '可见性', '复核发布'] as const
@@ -154,7 +199,14 @@ export default function ExamWizardPage() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
-  const [preflightIssues, setPreflightIssues] = useState<PreflightIssue[]>([])
+  const [preview, setPreview] = useState<(PreflightResult & { reason: string }) | null>(null)
+  const [changes, setChanges] = useState('')
+  const [reuse, setReuse] = useState(false)
+  const [reason, setReason] = useState('')
+  const [makeupOf, setMakeupOf] = useState('')
+  const authorization = reuse ? reason.trim() : ''
+  const publishable = preview?.ready && !!preview.previewToken && preview.reason === authorization && (!reuse || !!authorization)
+  const preflightIssues = preview?.issues ?? []
 
   const [initial, setInitial] = useState<BasicSettings | null>(null)
   const [timeZone, setTimeZone] = useState(ENTERPRISE_TIMEZONE)
@@ -170,7 +222,7 @@ export default function ExamWizardPage() {
   const [durationMinutes, setDurationMinutes] = useState(60)
   const [maxAttempts, setMaxAttempts] = useState(1)
   const [passingScore, setPassingScore] = useState(3)
-  const [assigneeMode, setAssigneeMode] = useState('allActive')
+  const [assigneeMode, setAssigneeMode] = useState('selected')
   const [departmentIds, setDepartmentIds] = useState<string[]>([])
   const [employeeIds, setEmployeeIds] = useState<string[]>([])
   const [employeeNosText, setEmployeeNosText] = useState('')
@@ -231,7 +283,8 @@ export default function ExamWizardPage() {
         setDurationMinutes(rules?.durationMinutes ?? 60)
         setMaxAttempts(rules?.maxAttempts ?? 1)
         setPassingScore(rules?.passingScore ?? 3)
-        setAssigneeMode(assignments?.mode ?? 'allActive')
+        setMakeupOf(exam?.makeupOf ?? '')
+        setAssigneeMode(!exam?.makeupOf && assignments?.mode === 'allActive' ? 'allActive' : 'selected')
         setDepartmentIds(assignments?.departmentIds ?? [])
         setEmployeeIds(assignments?.employeeIds ?? [])
         setEmployeeNosText(assignments?.employeeNos?.join('\n') ?? '')
@@ -303,36 +356,73 @@ export default function ExamWizardPage() {
   }
 
   function assigneePayload() {
-    if (assigneeMode === 'byDepartment') {
-      return { mode: 'byDepartment', departmentIds }
-    }
+    if (makeupOf) return { mode: 'selected', employeeIds }
     if (assigneeMode === 'selected') {
       const employeeNos = employeeNosText
         .split(/[\s,;]+/)
         .map((item) => item.trim())
         .filter(Boolean)
-      return { mode: 'selected', employeeIds, employeeNos }
+      return { mode: 'selected', employeeIds, employeeNos, departmentIds }
     }
     return { mode: 'allActive' }
   }
 
   function assigneeLabel() {
-    if (assigneeMode === 'byDepartment') {
-      return `指定部门（${departmentIds.length} 个）`
-    }
+    if (makeupOf) return `关联补考 · 已选 ${employeeIds.length} 人`
     if (assigneeMode === 'selected') {
-      return `指定人员（${employeeIds.length} 人 + 工号列表）`
+      return `${departmentIds.length} 个部门及其下级 · 手选 ${employeeIds.length} 人 · 另填 ${assigneePayload().employeeNos?.length ?? 0} 个工号`
     }
     return '全部在职员工'
   }
 
-  async function saveStep(draftOnly: boolean) {
+  function moveTo(next: number) {
+    setPreview(null)
+    setChanges('')
+    setReuse(false)
+    setReason('')
+    setSuccess('')
+    setError('')
+    setStep(next)
+    document.getElementById('exam-steps')?.focus()
+  }
+
+  async function reviewAndPublish(path: string, checkOnly: boolean) {
+    const approval = { reuseConfirmed: reuse, reuseReason: authorization }
+    if (!checkOnly && publishable && preview) {
+      const message = `确认发布「${title}」？共 ${preview.assignees.length} 人。发布后试题、人员及考试规则将固定。`
+        + (reuse ? `允许复用 ${preview.reusedQuestions.length} 道已公开题，理由与操作人将写入审计。` : '')
+      if (!await confirmAction(message, '确认发布')) return
+      await apiFetch(`${path}/publish`, {
+        method: 'POST',
+        body: JSON.stringify({ ...approval, previewToken: preview.previewToken }),
+      })
+      navigate('/exams', { replace: true })
+      return
+    }
+    await apiFetch(`${path}/wizard/review`, { method: 'PUT', body: JSON.stringify({ acknowledged: true }) })
+    const { data } = await apiFetch<PreflightResult>(`${path}/preflight`, { method: 'POST', body: JSON.stringify(approval) })
+    const changed = reuse && preview && (data.reusedQuestions.length !== preview.reusedQuestions.length
+      || data.reusedQuestions.some((q, i) => q.versionId !== preview.reusedQuestions[i].versionId))
+    if (changed) {
+      setReuse(false)
+      setReason('')
+      setError('已公开题目清单发生变化，请重新核对后再预检。')
+    }
+    setChanges(preview ? rosterChanges(preview.assignees, data.assignees) : '')
+    setPreview({ ...data, ready: !changed && data.ready, reason: authorization })
+    requestAnimationFrame(() => document.getElementById('preflight')?.focus())
+  }
+
+  async function saveStep(draftOnly: boolean, checkOnly = false) {
     if (!initial || loading) return
     setLoading(true)
     setError('')
     setSuccess('')
-    setPreflightIssues([])
     try {
+      if (step === 4) {
+        await reviewAndPublish(`/admin/exams/${examId}`, checkOnly)
+        return
+      }
       let payload
       if (step === 0) {
         const start = enterpriseInstant(openStartAt, timeZone, initial.openStartAt)
@@ -362,8 +452,7 @@ export default function ExamWizardPage() {
         }
       } else if (step === 2) {
         payload = assigneePayload()
-        if (!draftOnly && ((assigneeMode === 'byDepartment' && !departmentIds.length) ||
-          (assigneeMode === 'selected' && !employeeIds.length && !payload.employeeNos?.length))) {
+        if (!draftOnly && assigneeMode === 'selected' && !employeeIds.length && !payload.employeeNos?.length && !payload.departmentIds?.length) {
           throw new Error('请选择应考人员或部门。')
         }
       } else if (step === 3) {
@@ -373,36 +462,29 @@ export default function ExamWizardPage() {
           perItemReviewAllowed: showAnswers || showExplanation,
           passConclusionVisible: showPassConclusion,
         }
-      } else {
-        payload = { acknowledged: true }
       }
 
       const currentExamId = await ensureExam()
       const path = `/admin/exams/${currentExamId}`
-      const section = ['basic', 'rules', 'assignees', 'visibility', 'review'][step]
+      const section = ['basic', 'rules', 'assignees', 'visibility'][step]
       await apiFetch(`${path}/wizard/${section}`, {
         method: 'PUT',
         body: JSON.stringify(payload),
       })
       if (draftOnly) {
         setSuccess('本步草稿已保存')
-      } else if (step < STEPS.length - 1) {
-        setStep(step + 1)
-        document.getElementById('exam-steps')?.focus()
       } else {
-        const { data: preflight } = await apiFetch<PreflightResult>(`${path}/preflight`, { method: 'POST' })
-        if (!preflight.ready) {
-          setPreflightIssues(preflight.issues)
-          requestAnimationFrame(() => document.getElementById('preflight')?.focus())
-          return
-        }
-        if (!await confirmAction(`确认发布「${title}」？发布后试题、人员及考试规则将固定。`, '确认发布')) return
-        await apiFetch(`${path}/publish`, { method: 'POST' })
-        navigate('/exams', { replace: true })
-        return
+        moveTo(step + 1)
       }
       if (isNew) navigate(`/exams/${currentExamId}/wizard`, { replace: true })
     } catch (err) {
+      if (step === 4) {
+        setPreview(old => old && { ...old, ready: false })
+        if (err instanceof ApiError && err.status === 409) {
+          setReuse(false)
+          setReason('')
+        }
+      }
       setError(err instanceof Error ? err.message : '保存失败')
       requestAnimationFrame(() => document.getElementById('wizard-error')?.focus())
     } finally {
@@ -425,6 +507,9 @@ export default function ExamWizardPage() {
 
       {error && <p className="form-error" role="alert" id="wizard-error" tabIndex={-1}>{error}</p>}
       {success && <p className="form-success" role="status">{success}</p>}
+      {makeupOf && <p className="locked-banner">关联补考 · 满分和及格分须与原考试一致。可更换题库，系统默认排除已开放答案或解析的试题。
+        <Link to={`/scores?examId=${makeupOf}&view=coverage`}> 查看原场达标情况</Link>
+      </p>}
 
       {!initial && !error && <p>加载考试配置…</p>}
       {initial && <section className="card">
@@ -675,6 +760,7 @@ export default function ExamWizardPage() {
                     min={0}
                     step={0.01}
                     value={passingScore}
+                    readOnly={!!makeupOf}
                     onChange={(e) => setPassingScore(Number(e.target.value))}
                     required
                   />
@@ -683,23 +769,29 @@ export default function ExamWizardPage() {
             </>
           )}
 
-          {step === 2 && (
+          {step === 2 && makeupOf && (
+            <MakeupRoster rootId={makeupOf} picker={{ selected: employeeIds, change: setEmployeeIds }} />
+          )}
+          {step === 2 && !makeupOf && (
             <>
               <label>
                 应考人员范围
                 <select value={assigneeMode} onChange={(e) => setAssigneeMode(e.target.value)}>
                   <option value="allActive">全部在职员工</option>
-                  <option value="byDepartment">指定部门</option>
-                  <option value="selected">指定人员 / 工号</option>
+                  <option value="selected">指定部门、人员或工号</option>
                 </select>
               </label>
-              {assigneeMode === 'byDepartment' && (
+              {assigneeMode === 'selected' && (
+                <div>
+                <h3>选择部门</h3>
+                <p className="field-hint">所选部门包含全部下级部门。部门、手选人员和工号合并去重后，可在发布前核对实际名单。</p>
                 <div className="checkbox-list">
                   {flatDepartments.map((dept) => (
                     <label key={dept.id} className="checkbox-label">
                       <input
                         type="checkbox"
                         checked={departmentIds.includes(dept.id)}
+                        disabled={dept.status !== 'active' && !departmentIds.includes(dept.id)}
                         onChange={(e) =>
                           setDepartmentIds((prev) =>
                             e.target.checked
@@ -708,13 +800,21 @@ export default function ExamWizardPage() {
                           )
                         }
                       />
-                      {dept.path}
+                      {dept.path}{dept.status !== 'active' ? '（已停用）' : ''}
                     </label>
                   ))}
+                  {departmentIds.filter(id => !flatDepartments.some(dept => dept.id === id)).map(id => (
+                    <label key={id} className="checkbox-label">
+                      <input type="checkbox" checked onChange={() => setDepartmentIds(prev => prev.filter(value => value !== id))} />
+                      不可用部门 {id}（请取消勾选）
+                    </label>
+                  ))}
+                </div>
                 </div>
               )}
               {assigneeMode === 'selected' && (
                 <>
+                  <h3>选择员工（已选 {employeeIds.length} 人）</h3>
                   <div className="checkbox-list">
                     {employees.items.map((employee) => (
                       <label key={employee.id} className="checkbox-label">
@@ -917,23 +1017,53 @@ export default function ExamWizardPage() {
                 </tbody>
               </table>
               )}
-              {preflightIssues.length > 0 && (
-                <ul className="form-error" id="preflight" tabIndex={-1} role="alert">
-                  {preflightIssues.map((issue, index) => (
-                    <li key={`${issue.code}-${index}`}>
-                      {issue.message}
-                      {issue.required != null && issue.available != null &&
-                        `（需要 ${issue.required} 题，可用 ${issue.available} 题，缺口 ${Math.max(0, issue.required - issue.available)} 题）`}
-                      {issue.ruleLineIndex != null && !issue.message.includes('规则行') && ` · 规则行 ${issue.ruleLineIndex + 1}`}
-                      {issue.code !== 'ATT_EXAM_PAUSED' && <button type="button" className="btn-text" onClick={() => {
-                        setStep(['EXM_MISSING_TITLE', 'EXM_MISSING_OPEN_WINDOW'].includes(issue.code) ? 0
-                          : issue.code === 'EXM_INVALID_ASSIGNMENTS' ? 2 : issue.code === 'EXM_INVALID_VISIBILITY' ? 3 : 1)
-                        setPreflightIssues([])
-                        document.getElementById('exam-steps')?.focus()
-                      }}>前往修正</button>}
-                    </li>
-                  ))}
-                </ul>
+              {!preview && <p className="field-hint">先预检人员与题池，再核对名单并确认发布。预检不会发布考试。</p>}
+              {preview && (
+                <section className="stack-form publication-preview" id="preflight" tabIndex={-1} aria-label="预检结果">
+                  <div className="row-actions">
+                    <h2>应考名单 · {preview.assignees.length} 人</h2>
+                    <span className={publishable ? 'badge ok' : 'badge warn'} role="status">
+                      {publishable ? '预检通过，待确认发布' : preflightIssues.length ? '请处理预检提示' : '请重新预检'}
+                    </span>
+                    <button type="button" className="btn-text" disabled={loading} onClick={() => moveTo(2)}>调整名单</button>
+                  </div>
+                  {changes && <p className="locked-banner" role="status">与上次预检相比，{changes}。请重新核对。</p>}
+                  {!!preview.invalidAssignees.length && <p className="form-error">无效或已停用　{preview.invalidAssignees.join('、')}</p>}
+                  {!!preview.duplicateAssignees.length && <details>
+                    <summary>已合并 {preview.duplicateAssignees.length} 名重复人员，查看工号</summary>
+                    <p>{preview.duplicateAssignees.join('、')}</p>
+                  </details>}
+                  {!!preflightIssues.length && (
+                    <ul className="form-error" role="alert">
+                      {preflightIssues.map((issue, index) => (
+                        <li key={`${issue.code}-${index}`}>
+                          {issue.message}
+                          {issue.required != null && issue.available != null &&
+                            `（需要 ${issue.required} 题，可用 ${issue.available} 题，缺口 ${Math.max(0, issue.required - issue.available)} 题）`}
+                          {issue.ruleLineIndex != null && !issue.message.includes('规则行') && ` · 规则行 ${issue.ruleLineIndex + 1}`}
+                          {!['ATT_EXAM_PAUSED', 'EXM_REUSE_REASON'].includes(issue.code) &&
+                            <button type="button" className="btn-text" disabled={loading} onClick={() =>
+                              moveTo(['EXM_MISSING_TITLE', 'EXM_MISSING_OPEN_WINDOW'].includes(issue.code) ? 0
+                                : issue.code === 'EXM_INVALID_ASSIGNMENTS' ? 2 : issue.code === 'EXM_INVALID_VISIBILITY' ? 3 : 1)
+                            }>前往修正</button>}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {!!preview.reusedQuestions.length && <fieldset className="paper-mode stack-form" disabled={loading}>
+                    <legend>已公开题目 · {preview.reusedQuestions.length} 道</legend>
+                    <p className="field-hint">默认排除已公开答案或解析的试题。需要保留这些题时，请核对清单、确认复用并填写理由，再重新预检。</p>
+                    <ReusedQuestions questions={preview.reusedQuestions} />
+                    <label className="checkbox-label">
+                      <input type="checkbox" checked={reuse} onChange={e => {setReuse(e.target.checked); setReason('')}} />
+                      已核对清单，确认本次补考可复用以上所有已公开题目
+                    </label>
+                    {reuse && <label>复用理由（必填，记入审计）
+                      <textarea required maxLength={500} rows={2} value={reason} onChange={e => setReason(e.target.value)} />
+                    </label>}
+                  </fieldset>}
+                  <Roster people={preview.assignees} />
+                </section>
               )}
             </>
           )}
@@ -943,7 +1073,7 @@ export default function ExamWizardPage() {
               <button
                 type="button"
                 className="btn-text"
-                onClick={() => {setError(''); setSuccess(''); setStep((s) => s - 1); document.getElementById('exam-steps')?.focus()}}
+                onClick={() => moveTo(step - 1)}
                 disabled={loading}
               >
                 上一步
@@ -952,14 +1082,17 @@ export default function ExamWizardPage() {
             <button
               type="submit"
               className="btn-primary"
-              disabled={loading || (step === 1 && banks.length === 0)}
+              disabled={loading || (step === 1 && banks.length === 0) || (reuse && !authorization)}
             >
               {loading
                 ? '处理中…'
                 : step === STEPS.length - 1
-                  ? '预检并发布'
+                  ? publishable ? '发布考试' : preview ? '重新预检' : '预检并查看名单'
                   : '下一步'}
             </button>
+            {step === 4 && publishable && (
+              <button type="button" disabled={loading} onClick={() => void saveStep(false, true)}>重新预检</button>
+            )}
             {step < STEPS.length - 1 && (
               <button type="button" className="btn-secondary" disabled={loading} onClick={() => void saveStep(true)}>
                 保存草稿
