@@ -2,13 +2,27 @@
 
 Spring Boot 3 单体后端为小程序、桌面正式考试和管理后台提供 [API](../docs/04-接口设计/)。运行环境采用 Java 17、PostgreSQL、Redis 及 Flyway。开发环境可用本地文件存储，部署环境可配置 MinIO。
 
+## 本地 Web 直连
+
+从仓库根目录运行 `./scripts/start-backend.sh`，同时启动管理后台（5173）、考试端（5174）和直连后端（8088）。脚本在 macOS 上可启动 Docker Desktop，等待本项目的 PostgreSQL（5433）和 Redis（6380）健康，再启动应用。服务只监听回环地址，使用默认本地文件存储。[健康检查](http://127.0.0.1:8088/api/v1/actuator/health)应返回 `{"status":"UP"}`。
+
+使用 IDE 调试时，先在根目录运行 `docker compose up -d --wait postgres redis`，再给 `ExamSystemApplication` 设置环境变量 `SPRING_PROFILES_ACTIVE=local` 和启动参数 `--server.address=127.0.0.1`。IDE 和脚本共用 8088，选一种启动方式即可。
+
+若看到 `Connection to localhost:5433 refused`，用 `docker compose ps` 检查本项目两个服务是否为 `healthy`。本机 5432 上的其他 PostgreSQL 实例不能替代本项目数据库。只启动依赖不会自动为 Maven 加载根目录的 `.env`。已有加密库须提供原来的 `EXAM_FIELD_KEY`。
+
 ## 本地双入口启动
+
+在仓库根目录运行 `./scripts/start-backend.sh --mini`。如有 Web 直连实例，先在原后端终端按 Ctrl+C。脚本会同时启动两个 Web 前端、后端（8089）、本地模拟微信和临时网关。用 8088 检查服务健康，8087 限定小程序允许的路径。
+
+两种模式均要求 Node.js 22.12+、npm、curl 和 lsof。缺少本地 Vite 时脚本自动执行 `npm ci`。前端端口固定，其他项目占用时会报错。按 Ctrl+C 只关闭本次新启动的应用及网关，保留复用的服务、PostgreSQL 和 Redis。
+
+### 手动启动
 
 以下命令在仓库根目录的同一终端中执行，适用于 Docker Desktop 和全新的隔离开发库。已配置加密的数据库和对象存储须使用原密钥。示例只生成本次本地代理认证用的独立随机值。
 
 ```bash
 export EXAM_GATEWAY_KEY="$(openssl rand -base64 32)"
-docker compose --profile gateway up -d
+docker compose --profile gateway up -d --wait
 cd backend
 SPRING_PROFILES_ACTIVE=local EXAM_WECHAT_MOCK_OPENID=true \
   mvn spring-boot:run '-Dspring-boot.run.arguments=--server.address=127.0.0.1 --server.port=8089 --server.forward-headers-strategy=native --server.tomcat.remoteip.internal-proxies=127[.]0[.]0[.]1'
@@ -22,7 +36,7 @@ SPRING_PROFILES_ACTIVE=local EXAM_WECHAT_MOCK_OPENID=true \
 
 两个入口由同一份 [Nginx 模板](../scripts/ops/exam-gateway.conf.template) 提供。Compose 的网关、数据库、Redis 和 MinIO 端口只映射到宿主机回环地址。密钥只提供给网关和后端。修改密钥后须同步重建网关并重启 API。Linux 宿主网络、端口调整、代理来源及 TLS 见[部署说明](../docs/07-部署运维/00-本地与生产部署.md)。
 
-单独调试 API 时可只运行 `docker compose up -d`。在没有启用网关且未设置 `EXAM_GATEWAY_KEY` 的独立终端中执行以下命令。直连只允许纯 `local` 或 `test` 配置下的回环地址，无法验证真实入口隔离。
+已启动依赖、没有启用网关时，也可在未设置 `EXAM_GATEWAY_KEY` 的独立终端中手动启动。直连只允许纯 `local` 或 `test` 配置下的回环地址，无法验证真实入口隔离。
 
 ```bash
 cd backend
@@ -37,7 +51,7 @@ SPRING_PROFILES_ACTIVE=local mvn spring-boot:run '-Dspring-boot.run.arguments=--
 | `EXAM001` | `Admin@123` | `13800000002` | 考试端或小程序员工 |
 
 - 各端登录传入 `adminWeb`、`examWeb` 或 `miniProgram`，同一工号的令牌不能跨端复用。旧版未区分用途的令牌升级后须重新登录。
-- 本地默认使用模拟短信，验证码为 `123456`。微信模拟默认关闭，上面的双入口示例显式启用。开发者工具联调时可在 [mini-program/config.js](../mini-program/config.js) 中临时填写 `localWechatCode`。同一字符串模拟同一微信，换绑时改用另一个值。真实微信登录和绑定必须分别向 `wx.login` 获取新码。
+- 本地默认使用模拟短信，验证码为 `123456`。微信模拟默认关闭，`--mini` 和上面的双入口示例显式启用。开发者工具连接本机时使用 [mini-program/config.js](../mini-program/config.js) 的固定 `localWechatCode`。同一字符串模拟同一微信。调试真实微信时关闭模拟、清空该值并配置后端微信凭据，登录和绑定分别向 `wx.login` 获取新码。
 - 小程序首次登录依次检查改密、绑定状态及当前微信身份。绑定和解绑的短信发送、验证都需要当前小程序令牌。详见[认证、会话与错误处理](../docs/04-接口设计/01-认证与会话.md)。
 
 ## 正式环境初始化

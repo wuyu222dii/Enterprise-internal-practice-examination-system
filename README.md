@@ -52,14 +52,20 @@
 
 ## 快速启动
 
+本地开发需安装 Docker Compose、JDK 17、Maven、Node.js 22.12+ 和 npm。在仓库根目录运行一条命令即可启动三端联调环境。
+
 ```bash
-docker compose up -d
-cd backend && SPRING_PROFILES_ACTIVE=local mvn spring-boot:run
-cd web-admin && npm install && npm run dev
-cd web-exam && npm install && npm run dev
+./scripts/start-backend.sh --mini
 ```
 
-快速启动用于本地 Web 直连。小程序和三端联调请按[双入口启动](backend/README.md#本地双入口启动)，8087 模拟小程序外网，8088 模拟企业内网。[500 人同时登录](docs/07-部署运维/00-本地与生产部署.md#500-人同时登录)需启用 Linux 网关，按[复测说明](scripts/load-test/README.md#同一时刻登录复测)验证实际入口。
+脚本启动 PostgreSQL、Redis、后端、网关和两个 Web 前端。首次运行会在缺少 Vite 的前端目录执行 `npm ci`。看到「项目已就绪」后即可使用。
+
+- [管理后台](http://localhost:5173) 和 [考试端](http://localhost:5174) 共用 8088 入口，可查看[后端健康状态](http://127.0.0.1:8088/api/v1/actuator/health)。
+- 在微信开发者工具中打开 `mini-program/` 并编译。小程序使用 8087 入口和本地模拟微信，详见[小程序登录说明](mini-program/README.md#本地开发步骤)。
+
+重复运行会复用本项目同一模式下已启动的服务。按 `Ctrl+C` 停止本次新启动的前端、后端及网关，保留 PostgreSQL、Redis 和原有服务。仅调试两个 Web 端时可省略 `--mini`，切换模式前先停止原后端。详见[启动说明](backend/README.md#本地双入口启动)。
+
+[500 人同时登录](docs/07-部署运维/00-本地与生产部署.md#500-人同时登录)需启用 Linux 网关，按[复测说明](scripts/load-test/README.md#同一时刻登录复测)验证实际入口。
 
 本地示例仅适用于隔离的开发数据。初次升级前请阅读[密钥和迁移说明](docs/07-部署运维/00-本地与生产部署.md#密钥与升级)，使用生产配置需分开提供字段、文件、短信和网关密钥。完整验收结论见[62 项验收明细](docs/06-测试验收/验收追踪.md#本轮验收核对)。
 

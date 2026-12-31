@@ -83,6 +83,8 @@ Page({
           const { token, session } = res.data.data
           app.setAuth(token, session)
           app.enter()
+        } else if (res.statusCode === 502 && !res.data?.error) {
+          this.setData({ error: '网关暂时无法连接后端，请稍后重试' })
         } else {
           const message = [422, 502, 503].includes(res.statusCode)
             ? '微信身份验证失败，请稍后重试或联系管理员' : '工号或密码错误'
@@ -90,7 +92,10 @@ Page({
         }
       },
       fail: () => {
-        this.setData({ error: '网络错误，请检查后端服务与合法域名设置' })
+        const local = /^http:\/\/(localhost|127\.0\.0\.1):8087\//.test(app.globalData.apiBase)
+        this.setData({ error: local
+          ? '无法连接本机 8087，请确认已用 ./scripts/start-backend.sh --mini 启动联调服务'
+          : '网络错误，请检查后端服务与合法域名设置' })
       },
       complete: () => {
         this.setData({ loading: false })
