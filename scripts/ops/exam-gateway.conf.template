@@ -1,0 +1,43 @@
+# A browser preflight must not consume a login slot. Other endpoints bypass both queues.
+map "$request_method:$uri" $exam_login {
+    default "";
+    "POST:/api/v1/auth/login" login;
+    "OPTIONS:/api/v1/auth/login" preflight;
+}
+# Leave capacity for paper generation and answer saves as users sign in.
+limit_req_zone $exam_login zone=exam_logins:1m rate=30r/s;
+
+upstream exam_backend {
+    server ${EXAM_API_UPSTREAM};
+    keepalive 96;
+    keepalive_timeout 50s;
+}
+
+server {
+    listen 8080 backlog=1024;
+    access_log off;
+    keepalive_timeout 65s;
+    client_max_body_size 12m;
+
+    location /api/v1/ {
+        # Accept the first 500 together and bound new upstream connections.
+        limit_req zone=exam_logins burst=600 delay=5;
+        limit_req_status 429;
+        limit_req_log_level info;
+
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Forwarded-Host "";
+        proxy_set_header X-Forwarded-Port "";
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_next_upstream off;
+        proxy_request_buffering off;
+        proxy_buffering off;
+        proxy_pass http://exam_backend;
+    }
+
+    location / { return 404; }
+}

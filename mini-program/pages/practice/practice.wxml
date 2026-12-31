@@ -1,7 +1,7 @@
 <view class="page">
     <view class="header">
       <view class="header-title">{{modeTitle}}</view>
-      <view class="header-sub">{{mode === 'targeted' ? '专项练习 · 按分类/知识点筛选' : '选择题库与题量后开始'}}，不计入正式成绩</view>
+      <view class="header-sub">{{mode === 'targeted' ? '专项练习 · 按分类/知识点筛选' : '选择题库后开始'}}，不计入正式成绩</view>
     </view>
   <view class="body">
     <view wx:if="{{loading}}" class="stub">加载中…</view>
@@ -15,11 +15,12 @@
       <text class="chevron">›</text>
     </view>
 
+    <button wx:if="{{activeSession}}" bindtap="onEnd">结束原练习</button>
     <view wx:if="{{!loading && banks.length === 0}}" class="card">
       <view class="card-title">暂无开放练习的题库</view>
     </view>
 
-    <view wx:if="{{banks.length > 0}}" class="card">
+    <view wx:if="{{banks.length > 0 && !activeSession}}" class="card">
       <view class="field">
         <text class="field-label">选择题库</text>
         <picker mode="selector" range="{{banks}}" range-key="name" bindchange="onBankChange">
@@ -38,18 +39,17 @@
           <view class="field-input picker-value">{{selectedKpName}}</view>
         </picker>
       </view>
-      <view class="field">
+      <view wx:if="{{mode !== 'sequential' && questionCount}}" class="field">
         <text class="field-label">题量</text>
-        <picker mode="selector" range="{{countLabels}}" bindchange="onCountChange">
+        <picker range="{{countLabels}}" value="{{countIndex}}" bindchange="onCountChange">
           <view class="field-input picker-value">{{questionCount}} 题</view>
         </picker>
       </view>
-      <view wx:if="{{mode === 'sequential'}}" class="field" bindtap="onToggleRestart">
-        <text class="field-label">长期进度</text>
-        <view class="field-input picker-value">{{restartRound ? '重新开始一轮' : (sequentialRestartAvailable ? '从上次进度继续' : '按题库顺序续做')}}</view>
-      </view>
-      <button class="btn-primary" loading="{{starting}}" bindtap="onStart">开始练习</button>
-      <view class="card-meta summary-line">本题量 {{questionCount}} 题{{mode === 'targeted' ? ' · ' + selectedCategoryName + ' · ' + selectedKpName : ''}}</view>
+      <view class="card-meta summary-line" wx:if="{{mode === 'targeted' && !selectedCategoryIndex}}">请先选择分类</view>
+      <view class="card-meta summary-line" wx:else>当前可用 {{availableCount}} 题{{mode !== 'sequential' && !questionCount ? '，不足 10 题' : ''}}</view>
+      <button class="btn-primary" loading="{{starting}}" bindtap="onStart" disabled="{{loading || starting || !availableCount || (mode !== 'sequential' && !questionCount)}}">
+        {{mode === 'sequential' && roundCompleted ? '本轮已完成，重新开始' : '开始练习'}}
+      </button>
     </view>
   </view>
 </view>

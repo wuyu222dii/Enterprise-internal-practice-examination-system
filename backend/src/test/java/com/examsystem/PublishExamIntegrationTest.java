@@ -11,6 +11,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
@@ -48,8 +49,8 @@ class PublishExamIntegrationTest {
                         .header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"title":"重叠规则考试","openStartAt":"%s"}
-                                """.formatted(java.time.Instant.now().toString())))
+                                {"title":"重叠规则考试","openStartAt":"%s","stopAttemptAt":"%s"}
+                                """.formatted(Instant.now(), Instant.now().plusSeconds(7200))))
                 .andExpect(status().isOk());
         mockMvc.perform(put("/admin/exams/" + examId + "/wizard/rules")
                         .header("Authorization", "Bearer " + adminToken)
@@ -87,25 +88,18 @@ class PublishExamIntegrationTest {
     }
 
     @Test
+    @org.springframework.transaction.annotation.Transactional
     void publishedExamRejectsRuleEditsAndPaperStaysOnPublishedVersion() throws Exception {
         String adminToken = TestAuthHelper.loginAdmin(mockMvc, objectMapper);
         String examToken = TestAuthHelper.loginAdminForExamClient(mockMvc, objectMapper);
-        String examId = TestExamHelper.createAndPublishExam(mockMvc, objectMapper, adminToken, "冻结卷考试");
+        String examId = TestExamHelper.createAndPublishExam(mockMvc, objectMapper, adminToken, "冻结卷考试",
+                List.of(TestExamHelper.ruleLine("qb_demo", "singleChoice", 10)), 3, null);
 
         mockMvc.perform(put("/admin/exams/" + examId + "/wizard/rules")
                         .header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"ruleLines\":[]}"))
                 .andExpect(status().isUnprocessableEntity());
-
-        String attemptId = TestExamHelper.startAttempt(mockMvc, objectMapper, examToken, examId);
-        MvcResult paperBefore = mockMvc.perform(get("/attempts/" + attemptId + "/paper")
-                        .header("Authorization", "Bearer " + examToken))
-                .andExpect(status().isOk())
-                .andReturn();
-        JsonNode items = objectMapper.readTree(paperBefore.getResponse().getContentAsString())
-                .path("data").path("items");
-        String originalStem = items.get(0).path("stem").asText();
 
         mockMvc.perform(post("/questions/q_demo_01/versions")
                         .header("Authorization", "Bearer " + adminToken)
@@ -121,14 +115,12 @@ class PublishExamIntegrationTest {
                                 """))
                 .andExpect(status().isCreated());
 
-        MvcResult paperAfter = mockMvc.perform(get("/attempts/" + attemptId + "/paper")
+        String attemptId = TestExamHelper.startAttempt(mockMvc, objectMapper, examToken, examId);
+        mockMvc.perform(get("/attempts/" + attemptId + "/paper")
                         .header("Authorization", "Bearer " + examToken))
                 .andExpect(status().isOk())
-                .andReturn();
-        assertThat(objectMapper.readTree(paperAfter.getResponse().getContentAsString())
-                .path("data").path("items").get(0).path("stem").asText())
-                .isEqualTo(originalStem)
-                .doesNotContain("改题后不应出现");
+                .andExpect(jsonPath("$.data.items.length()").value(10))
+                .andExpect(jsonPath("$.data.items[?(@.stem == '改题后不应出现在已发布卷')]").isEmpty());
     }
 
     @Test
@@ -145,9 +137,9 @@ class PublishExamIntegrationTest {
                 """
                         {
                           "summaryVisible": true,
-                          "passingScoreVisible": false,
+                          "passingScoreVisible": true,
                           "passConclusionVisible": false,
-                          "perItemReviewAllowed": false
+                          "showAnswers": true
                         }
                         """
         );
@@ -173,7 +165,14 @@ class PublishExamIntegrationTest {
                         .header("Authorization", "Bearer " + examToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.passed").doesNotExist())
+                .andExpect(jsonPath("$.data.passingScore").doesNotExist())
+                .andExpect(jsonPath("$.data.canStartNewAttempt").value(false))
                 .andExpect(jsonPath("$.data.items").doesNotExist());
+
+        mockMvc.perform(post("/exams/" + examId + "/attempts")
+                        .header("Authorization", "Bearer " + examToken)
+                        .header("Idempotency-Key", UUID.randomUUID().toString()))
+                .andExpect(status().isUnprocessableEntity());
     }
 
     @Test
@@ -194,8 +193,8 @@ class PublishExamIntegrationTest {
                         .header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"title":"整库入卷考试","openStartAt":"%s"}
-                                """.formatted(java.time.Instant.now().minusSeconds(60))))
+                                {"title":"整库入卷考试","openStartAt":"%s","stopAttemptAt":"%s"}
+                                """.formatted(Instant.now().minusSeconds(60), Instant.now().plusSeconds(7200))))
                 .andExpect(status().isOk());
 
         mockMvc.perform(put("/admin/exams/" + examId + "/wizard/rules")

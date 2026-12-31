@@ -1,7 +1,10 @@
 package com.examsystem.modules.organization.entity;
 
+import com.examsystem.common.protection.ProtectedColumn;
 import jakarta.persistence.Column;
+import jakarta.persistence.Convert;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EntityListeners;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import org.hibernate.annotations.CreationTimestamp;
@@ -11,6 +14,7 @@ import java.time.Instant;
 
 @Entity
 @Table(name = "employees")
+@EntityListeners(PhoneIndexListener.class)
 public class Employee {
 
     @Id
@@ -25,8 +29,16 @@ public class Employee {
     @Column(name = "department_id", nullable = false, length = 32)
     private String departmentId;
 
-    @Column(length = 20)
+    @Column(length = 255)
+    @Convert(converter = ProtectedColumn.Phone.class)
     private String phone;
+
+    @Column(name = "phone_lookup", length = 64, unique = true)
+    private String phoneLookup;
+
+    void updatePhoneIndex(String index) {
+        this.phoneLookup = index;
+    }
 
     @Column(name = "password_hash", nullable = false, length = 255)
     private String passwordHash;
@@ -48,6 +60,9 @@ public class Employee {
 
     @Column(name = "failed_login_count", nullable = false)
     private int failedLoginCount;
+
+    @Column(name = "failed_login_times")
+    private String failedLoginTimes;
 
     @Column(name = "locked_until")
     private Instant lockedUntil;
@@ -154,6 +169,32 @@ public class Employee {
 
     public void setFailedLoginCount(int failedLoginCount) {
         this.failedLoginCount = failedLoginCount;
+    }
+
+    public void clearLoginFailures() {
+        failedLoginCount = 0;
+        failedLoginTimes = null;
+        lockedUntil = null;
+    }
+
+    public void registerLoginFailure(Instant now, int threshold, int lockMinutes) {
+        if (lockedUntil != null && !lockedUntil.isAfter(now)) {
+            clearLoginFailures();
+        }
+        long cutoff = now.minusSeconds(15 * 60).toEpochMilli();
+        var times = new java.util.StringJoiner(",");
+        if (failedLoginTimes != null) {
+            for (String value : failedLoginTimes.split(",")) {
+                if (Long.parseLong(value) > cutoff) {
+                    times.add(value);
+                }
+            }
+        }
+        failedLoginTimes = times.add(Long.toString(now.toEpochMilli())).toString();
+        failedLoginCount = failedLoginTimes.split(",").length;
+        if (failedLoginCount >= threshold) {
+            lockedUntil = now.plusSeconds(lockMinutes * 60L);
+        }
     }
 
     public Instant getLockedUntil() {

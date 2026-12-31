@@ -17,6 +17,7 @@ import java.nio.file.StandardCopyOption;
 import java.util.Optional;
 
 @Component
+@org.springframework.beans.factory.annotation.Qualifier("objectStore")
 @ConditionalOnProperty(name = "exam.storage.backend", havingValue = "local", matchIfMissing = true)
 public class LocalFileStore implements FileStore {
 
@@ -32,10 +33,14 @@ public class LocalFileStore implements FileStore {
         try {
             Files.createDirectories(target.getParent());
             Path temp = Files.createTempFile(target.getParent(), ".partial-", ".tmp");
-            try (OutputStream out = new BufferedOutputStream(Files.newOutputStream(temp))) {
-                writer.writeTo(out);
+            try {
+                try (OutputStream out = new BufferedOutputStream(Files.newOutputStream(temp))) {
+                    writer.writeTo(out);
+                }
+                move(temp, target);
+            } finally {
+                Files.deleteIfExists(temp);
             }
-            move(temp, target);
         } catch (IOException e) {
             throw new IllegalStateException("Failed to write file " + fileKey, e);
         }

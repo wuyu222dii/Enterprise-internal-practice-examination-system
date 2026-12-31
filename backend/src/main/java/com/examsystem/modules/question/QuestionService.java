@@ -32,6 +32,8 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 
 @Service
 public class QuestionService {
@@ -79,7 +81,7 @@ public class QuestionService {
     @Transactional
     public Map<String, Object> updateBank(String id, UpdateQuestionBankRequest request) {
         SecurityUtils.requireAdmin();
-        QuestionBank bank = getBank(id);
+        QuestionBank bank = lockBank(id);
         if (request.name() != null) {
             bank.setName(request.name());
         }
@@ -121,7 +123,8 @@ public class QuestionService {
     @Transactional
     public Map<String, Object> createCategory(String bankId, String name) {
         SecurityUtils.requireAdmin();
-        getBank(bankId);
+        lockBank(bankId);
+        name = validName(name);
         categoryRepository.findByQuestionBankIdAndName(bankId, name).ifPresent(c -> {
             throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "分类名称重复", 422);
         });
@@ -138,7 +141,13 @@ public class QuestionService {
         SecurityUtils.requireAdmin();
         Category category = categoryRepository.findById(id)
                 .orElseThrow(() -> BusinessException.of(ErrorCode.NOT_FOUND, "分类不存在", 404));
-        category.setName(name);
+        lockBank(category.getQuestionBankId());
+        String next = validName(name);
+        if (categoryRepository.findByQuestionBankIdAndName(category.getQuestionBankId(), next)
+                .filter(other -> !other.getId().equals(id)).isPresent()) {
+            throw invalid("该题库已有同名分类");
+        }
+        category.setName(next);
         categoryRepository.save(category);
     }
 
@@ -151,6 +160,12 @@ public class QuestionService {
     @Transactional
     public Map<String, Object> createKnowledgePoint(String categoryId, String name) {
         SecurityUtils.requireAdmin();
+        Category category = getCategory(categoryId);
+        lockBank(category.getQuestionBankId());
+        name = validName(name);
+        if (knowledgePointRepository.findByCategoryIdAndName(categoryId, name).isPresent()) {
+            throw invalid("该分类已有同名知识点");
+        }
         KnowledgePoint kp = new KnowledgePoint();
         kp.setId(IdGenerator.newId("kp"));
         kp.setCategoryId(categoryId);
@@ -164,7 +179,13 @@ public class QuestionService {
         SecurityUtils.requireAdmin();
         KnowledgePoint kp = knowledgePointRepository.findById(id)
                 .orElseThrow(() -> BusinessException.of(ErrorCode.NOT_FOUND, "知识点不存在", 404));
-        kp.setName(name);
+        lockBank(getCategory(kp.getCategoryId()).getQuestionBankId());
+        String next = validName(name);
+        if (knowledgePointRepository.findByCategoryIdAndName(kp.getCategoryId(), next)
+                .filter(other -> !other.getId().equals(id)).isPresent()) {
+            throw invalid("该分类已有同名知识点");
+        }
+        kp.setName(next);
         knowledgePointRepository.save(kp);
     }
 
@@ -181,7 +202,7 @@ public class QuestionService {
     @Transactional
     public Map<String, Object> createQuestion(String bankId, CreateQuestionRequest request) {
         SecurityUtils.requireAdmin();
-        getBank(bankId);
+        lockBank(bankId);
         Question question = new Question();
         question.setId(IdGenerator.newId("q"));
         question.setQuestionBankId(bankId);
@@ -189,8 +210,9 @@ public class QuestionService {
         question.setKnowledgePointId(request.knowledgePointId());
         questionRepository.save(question);
 
-        QuestionVersion version = createVersionEntity(question.getId(), 1, request.version());
+        QuestionVersion version = createVersionEntity(question, 1, request.version());
         questionVersionRepository.save(version);
+        auditVersion(version);
         return questionToDto(question);
     }
 
@@ -210,10 +232,14 @@ public class QuestionService {
             question.setCategoryId(request.categoryId());
             question.setKnowledgePointId(request.knowledgePointId());
             questions.add(question);
-            versions.add(createVersionEntity(question.getId(), 1, request.version()));
+            versions.add(createVersionEntity(question, 1, request.version()));
         }
         questionRepository.saveAll(questions);
         questionVersionRepository.saveAll(versions);
+        if (!versions.isEmpty()) {
+            auditService.log("question.version.import", "QuestionBank", bankId, null,
+                    Map.of("versionIds", versions.stream().map(QuestionVersion::getId).toList()), null);
+        }
         return questions.size();
     }
 
@@ -221,6 +247,7 @@ public class QuestionService {
     public Map<String, Object> copyQuestion(String sourceId, CopyQuestionRequest request) {
         SecurityUtils.requireAdmin();
         Question source = getQuestionEntity(sourceId);
+        lockBank(request.targetBankId());
         QuestionBank targetBank = requireActiveBank(request.targetBankId());
         Category category = categoryRepository.findById(request.categoryId())
                 .orElseThrow(() -> BusinessException.of(ErrorCode.NOT_FOUND, "分类不存在", 404));
@@ -255,8 +282,9 @@ public class QuestionService {
                 latest.getDifficulty(),
                 latest.getDefaultScore()
         );
-        QuestionVersion version = createVersionEntity(copy.getId(), 1, input);
+        QuestionVersion version = createVersionEntity(copy, 1, input);
         questionVersionRepository.save(version);
+        auditVersion(version);
         auditService.log(
                 "question.copy",
                 "Question",
@@ -277,16 +305,34 @@ public class QuestionService {
     public void updateQuestion(String id, String status, String categoryId, String knowledgePointId) {
         SecurityUtils.requireAdmin();
         Question question = getQuestionEntity(id);
-        if (status != null) {
+        lockBank(question.getQuestionBankId());
+        if (status != null && !status.equals(question.getStatus())) {
+            if (!Set.of("active", "disabled").contains(status)) throw invalid("题目状态只能为启用或停用");
+            auditService.log("active".equals(status) ? "question.enable" : "question.disable",
+                    "Question", id, Map.of("status", question.getStatus()), Map.of("status", status), null);
             question.setStatus(status);
         }
-        if (categoryId != null) {
-            question.setCategoryId(categoryId);
-        }
-        if (knowledgePointId != null) {
-            question.setKnowledgePointId(knowledgePointId);
+        if (moveQuestion(question, categoryId, knowledgePointId)) {
+            QuestionVersion previous = questionVersionRepository.findTopByQuestionIdOrderByVersionNoDesc(id)
+                    .orElseThrow(() -> invalid("题目缺少可移交的版本"));
+            QuestionVersion version = createVersionEntity(question, previous.getVersionNo() + 1,
+                    new QuestionVersionInput(previous.getType(), previous.getStem(),
+                            JsonHelper.toMapList(previous.getOptionsJson()), JsonHelper.toStringList(previous.getStandardAnswer()),
+                            previous.getExplanation(), previous.getDifficulty(), previous.getDefaultScore()));
+            questionVersionRepository.save(version);
+            auditVersion(version);
         }
         questionRepository.save(question);
+    }
+
+    private boolean moveQuestion(Question question, String categoryId, String knowledgePointId) {
+        boolean changedCategory = categoryId != null && !categoryId.equals(question.getCategoryId());
+        String nextPoint = knowledgePointId != null ? blankToNull(knowledgePointId)
+                : changedCategory ? null : question.getKnowledgePointId();
+        if (!changedCategory && Objects.equals(nextPoint, question.getKnowledgePointId())) return false;
+        if (changedCategory) question.setCategoryId(categoryId);
+        question.setKnowledgePointId(nextPoint);
+        return true;
     }
 
     public List<Map<String, Object>> listVersions(String questionId) {
@@ -298,11 +344,14 @@ public class QuestionService {
     @Transactional
     public Map<String, Object> createVersion(String questionId, QuestionVersionInput input) {
         SecurityUtils.requireAdmin();
-        getQuestionEntity(questionId);
+        Question question = getQuestionEntity(questionId);
+        lockBank(question.getQuestionBankId());
+        moveQuestion(question, input.categoryId(), input.knowledgePointId());
         int nextVersion = questionVersionRepository.findTopByQuestionIdOrderByVersionNoDesc(questionId)
                 .map(v -> v.getVersionNo() + 1).orElse(1);
-        QuestionVersion version = createVersionEntity(questionId, nextVersion, input);
+        QuestionVersion version = createVersionEntity(question, nextVersion, input);
         questionVersionRepository.save(version);
+        auditVersion(version);
         return versionToDto(version);
     }
 
@@ -415,7 +464,13 @@ public class QuestionService {
      * Ids of the drawable candidate versions in a bank, optionally restricted to one question type.
      */
     public List<String> findActiveVersionIdsByBank(String bankId, String type) {
-        return questionVersionRepository.findLatestActiveIdsByBankAndType(bankId, blankToNull(type));
+        return findCandidateVersionIds(bankId, type, null, null, null);
+    }
+
+    public List<String> findCandidateVersionIds(String bankId, String type, String categoryId,
+                                                String knowledgePointId, String difficulty) {
+        return questionVersionRepository.findLatestActiveIds(bankId, blankToNull(type), blankToNull(categoryId),
+                blankToNull(knowledgePointId), blankToNull(difficulty));
     }
 
     public List<QuestionVersion> findActiveVersionsByScope(String bankId, String categoryId, String knowledgePointId) {
@@ -441,10 +496,62 @@ public class QuestionService {
         return value == null || value.isBlank() ? null : value;
     }
 
-    private QuestionVersion createVersionEntity(String questionId, int versionNo, QuestionVersionInput input) {
+    public QuestionBank lockBank(String id) {
+        return questionBankRepository.findLockedById(id)
+                .orElseThrow(() -> BusinessException.of(ErrorCode.NOT_FOUND, "题库不存在", 404));
+    }
+
+    public List<QuestionVersion> latestForImport(String bankId) {
+        return questionVersionRepository.findLatestForImport(bankId);
+    }
+
+    private static BusinessException invalid(String message) {
+        return BusinessException.of(ErrorCode.VALIDATION_ERROR, message, 422);
+    }
+
+    private static String validName(String name) {
+        if (name == null || name.isBlank() || name.strip().length() > 200) throw invalid("名称须为 1 至 200 个字符");
+        return name.strip();
+    }
+
+    private Category getCategory(String id) {
+        return categoryRepository.findById(id).orElseThrow(() -> invalid("分类不存在"));
+    }
+
+    private void auditVersion(QuestionVersion v) {
+        auditService.log(v.getVersionNo() == 1 ? "question.version.create" : "question.version.revise",
+                "Question", v.getQuestionId(), Map.of("versionNo", v.getVersionNo() - 1),
+                Map.of("versionId", v.getId(), "versionNo", v.getVersionNo(), "categoryId", v.getCategoryIdSnapshot()), null);
+    }
+
+    private QuestionVersion createVersionEntity(Question question, int versionNo, QuestionVersionInput input) {
+        if (!QuestionText.isPlain(input.stem()) || !QuestionText.isPlain(input.explanation())
+                || input.standardAnswer().stream().anyMatch(a -> a == null || !QuestionText.isPlain(a))
+                || input.options() != null && input.options().stream().anyMatch(o -> o == null
+                || !(o.get("text") instanceof String text) || !QuestionText.isPlain(text)
+                || !Set.of("key", "text").containsAll(o.keySet()))) {
+            throw invalid("题干、选项、答案和解析仅允许纯文本与换行");
+        }
+        if (input.defaultScore() != null && (input.defaultScore().signum() <= 0
+                || input.defaultScore().stripTrailingZeros().scale() > 2
+                || input.defaultScore().compareTo(java.math.BigDecimal.valueOf(100000000)) >= 0)) {
+            throw invalid("分值须为正数，最多 8 位整数和 2 位小数");
+        }
+        Category category = getCategory(question.getCategoryId());
+        if (!category.getQuestionBankId().equals(question.getQuestionBankId())) throw invalid("分类不属于目标题库");
+        question.setKnowledgePointId(blankToNull(question.getKnowledgePointId()));
         QuestionVersion version = new QuestionVersion();
         version.setId(IdGenerator.newId("qv"));
-        version.setQuestionId(questionId);
+        version.setQuestionId(question.getId());
+        version.setCategoryIdSnapshot(category.getId());
+        version.setCategoryNameSnapshot(category.getName());
+        if (question.getKnowledgePointId() != null) {
+            KnowledgePoint point = knowledgePointRepository.findById(question.getKnowledgePointId())
+                    .orElseThrow(() -> invalid("知识点不存在"));
+            if (!category.getId().equals(point.getCategoryId())) throw invalid("知识点不属于所选分类");
+            version.setKnowledgePointIdSnapshot(point.getId());
+            version.setKnowledgePointNameSnapshot(point.getName());
+        }
         version.setVersionNo(versionNo);
         version.setType(input.type());
         version.setStem(input.stem());
@@ -530,6 +637,10 @@ public class QuestionService {
         dto.put("id", v.getId());
         dto.put("questionId", v.getQuestionId());
         dto.put("versionNo", v.getVersionNo());
+        dto.put("categoryId", v.getCategoryIdSnapshot());
+        dto.put("categoryName", v.getCategoryNameSnapshot());
+        dto.put("knowledgePointId", v.getKnowledgePointIdSnapshot());
+        dto.put("knowledgePointName", v.getKnowledgePointNameSnapshot());
         dto.put("type", v.getType());
         dto.put("stem", v.getStem());
         dto.put("options", JsonHelper.toMapList(v.getOptionsJson()));

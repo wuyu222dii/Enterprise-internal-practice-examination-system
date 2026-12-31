@@ -25,11 +25,14 @@ Page({
       return
     }
     this.setData({ examId })
-    this.loadExam()
+  },
+
+  onShow() {
+    if (this.data.examId && app.requireAccess()) this.loadExam()
   },
 
   loadExam() {
-    this.setData({ loading: true, error: '' })
+    this.setData({ loading: true, error: '', exam: null })
     wx.request({
       url: `${app.globalData.apiBase}/exams/${this.data.examId}`,
       header: app.authHeader(),

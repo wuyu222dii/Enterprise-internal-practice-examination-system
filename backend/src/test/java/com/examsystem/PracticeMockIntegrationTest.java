@@ -38,7 +38,7 @@ class PracticeMockIntegrationTest {
                         .header("Authorization", "Bearer " + token)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"questionBankId":"qb_demo","mode":"random","questionCount":2}
+                                {"questionBankId":"qb_demo","mode":"random","questionCount":10}
                                 """))
                 .andExpect(status().isCreated())
                 .andReturn();
@@ -49,7 +49,7 @@ class PracticeMockIntegrationTest {
                         .header("Authorization", "Bearer " + token)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"questionBankId":"qb_demo","mode":"random","questionCount":2}
+                                {"questionBankId":"qb_demo","mode":"random","questionCount":10}
                                 """))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.error.code").value("PRA_SESSION_ALREADY_ACTIVE"));
@@ -80,6 +80,23 @@ class PracticeMockIntegrationTest {
                         .content("""
                                 {"questionVersionId":"%s","answer":["%s"]}
                                 """.formatted(versionId, correctKey)))
+                .andExpect(status().isConflict());
+        mockMvc.perform(post("/practice/sessions/" + sessionId + "/abandon")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk());
+        JsonNode retry = objectMapper.readTree(mockMvc.perform(post("/practice/sessions")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"questionBankId":"qb_demo","mode":"wrongBook","questionCount":1}
+                                """))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString()).path("data");
+        mockMvc.perform(post("/practice/sessions/" + retry.path("id").asText() + "/answers")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"questionVersionId":"%s","answer":["%s"]}
+                                """.formatted(versionId, correctKey)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.isCorrect").value(true));
         mockMvc.perform(get("/practice/wrong-book?page=1&pageSize=20")
@@ -87,9 +104,6 @@ class PracticeMockIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.items[?(@.questionVersionId == '%s')]".formatted(versionId)).isEmpty());
 
-        mockMvc.perform(post("/practice/sessions/" + sessionId + "/abandon")
-                        .header("Authorization", "Bearer " + token))
-                .andExpect(status().isOk());
         mockMvc.perform(post("/practice/sessions/" + sessionId + "/finish")
                         .header("Authorization", "Bearer " + token))
                 .andExpect(status().isUnprocessableEntity());
@@ -104,7 +118,7 @@ class PracticeMockIntegrationTest {
                         .header("Idempotency-Key", UUID.randomUUID().toString())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"questionBankId":"qb_demo","questionCount":2,"durationMinutes":15}
+                                {"questionBankId":"qb_demo","questionCount":10,"durationMinutes":15}
                                 """))
                 .andExpect(status().isCreated())
                 .andReturn();
@@ -120,7 +134,7 @@ class PracticeMockIntegrationTest {
                         .header("Idempotency-Key", UUID.randomUUID().toString())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"questionBankId":"qb_demo","questionCount":2,"durationMinutes":15}
+                                {"questionBankId":"qb_demo","questionCount":10,"durationMinutes":15}
                                 """))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.error.code").value("SIM_ATTEMPT_ALREADY_ACTIVE"));
@@ -130,7 +144,11 @@ class PracticeMockIntegrationTest {
                 .andExpect(status().isOk());
         mockMvc.perform(post("/mock/attempts/" + attemptId + "/abandon")
                         .header("Authorization", "Bearer " + token))
-                .andExpect(status().isUnprocessableEntity());
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("terminated"));
+        mockMvc.perform(post("/mock/attempts/" + attemptId + "/submit")
+                        .header("Authorization", "Bearer " + token)
+                        .header("Idempotency-Key", UUID.randomUUID().toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("terminated"));
     }
 
     @Test
@@ -142,7 +160,7 @@ class PracticeMockIntegrationTest {
                         .header("Authorization", "Bearer " + token)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"questionBankId":"qb_demo","mode":"sequential","questionCount":2}
+                                {"questionBankId":"qb_demo","mode":"sequential","questionCount":10}
                                 """))
                 .andExpect(status().isCreated())
                 .andReturn();
@@ -152,7 +170,16 @@ class PracticeMockIntegrationTest {
                 .path("data").path("id").asText();
         String firstLastVersion = firstItems.get(1).path("questionVersionId").asText();
 
-        mockMvc.perform(post("/practice/sessions/" + firstSessionId + "/finish")
+        for (int index = 0; index < 2; index++) {
+            mockMvc.perform(post("/practice/sessions/" + firstSessionId + "/answers")
+                            .header("Authorization", "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"questionVersionId":"%s","answer":["%s"]}
+                                    """.formatted(firstItems.get(index).path("questionVersionId").asText(), index == 0 ? "B" : "C")))
+                    .andExpect(status().isOk());
+        }
+        mockMvc.perform(post("/practice/sessions/" + firstSessionId + "/abandon")
                         .header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk());
 
@@ -160,7 +187,7 @@ class PracticeMockIntegrationTest {
                         .header("Authorization", "Bearer " + token)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"questionBankId":"qb_demo","mode":"sequential","questionCount":2}
+                                {"questionBankId":"qb_demo","mode":"sequential","questionCount":10}
                                 """))
                 .andExpect(status().isCreated())
                 .andReturn();
@@ -179,7 +206,7 @@ class PracticeMockIntegrationTest {
                         .header("Authorization", "Bearer " + token)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"questionBankId":"qb_demo","mode":"sequential","questionCount":2,"restartRound":true}
+                                {"questionBankId":"qb_demo","mode":"sequential","questionCount":10,"restartRound":true}
                                 """))
                 .andExpect(status().isCreated())
                 .andReturn();

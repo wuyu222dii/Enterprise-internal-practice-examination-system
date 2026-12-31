@@ -7,7 +7,10 @@ import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.DataFormatter;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
-import org.apache.poi.ss.usermodel.Workbook;
+import com.examsystem.modules.question.QuestionText;
+import org.apache.poi.openxml4j.exceptions.InvalidFormatException;
+import org.apache.poi.openxml4j.opc.TargetMode;
+import org.apache.poi.ss.usermodel.CellType;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 
 import java.io.IOException;
@@ -36,7 +39,11 @@ final class QuestionImportParser {
 
     private static final Set<String> VALID_TYPES = Set.of("singleChoice", "multipleChoice", "trueFalse", "essay");
     private static final Set<String> VALID_DIFFICULTIES = Set.of("easy", "medium", "hard");
-    private static final DataFormatter DATA_FORMATTER = new DataFormatter();
+    static final List<String> STANDARD_HEADERS = List.of("分类", "知识点", "题型", "题干", "选项A", "选项B",
+            "选项C", "选项D", "正确答案", "解析", "难度", "分值");
+    private static final List<String> LEGACY_HEADERS = List.of("一级科目", "二级科目", "三级科目", "题型", "难易度",
+            "题目内容", "正确答案", "答案选项数量", "试题类型");
+    private static final List<String> JSON_HEADERS = List.of("type", "stem", "options", "standardAnswer", "difficulty");
 
     private static final Pattern LINE_OPTION = Pattern.compile(
             "^([A-F])(?:[．.、]\\s*|[ \\t]+)(.+)$"
@@ -53,14 +60,15 @@ final class QuestionImportParser {
     }
 
     static ParseResult parse(InputStream inputStream) {
-        try (Workbook workbook = new XSSFWorkbook(inputStream)) {
+        try (XSSFWorkbook workbook = new XSSFWorkbook(inputStream)) {
+            rejectActiveContent(workbook);
             if (workbook.getNumberOfSheets() == 0) {
                 throw BusinessException.of(ErrorCode.IMP_FILE_INVALID, "Excel 文件为空", 422);
             }
             List<Map<String, Object>> validRows = new ArrayList<>();
             List<Map<String, Object>> errorRows = new ArrayList<>();
             int dataRowCount = 0;
-            int recognizedSheets = 0;
+            Format layout = null;
 
             for (int s = 0; s < workbook.getNumberOfSheets(); s++) {
                 Sheet sheet = workbook.getSheetAt(s);
@@ -69,18 +77,21 @@ final class QuestionImportParser {
                 }
                 Row headerRow = sheet.getRow(0);
                 Format format = detectFormat(headerRow);
-                if (format == Format.UNKNOWN) {
-                    continue;
+                if (format == Format.UNKNOWN || (layout != null && layout != format)) {
+                    throw BusinessException.of(ErrorCode.IMP_FILE_INVALID, "工作表「" + sheet.getSheetName()
+                            + "」表头不正确，请核对名称及顺序并统一使用同一模板", 422);
                 }
-                recognizedSheets++;
+                layout = format;
                 Map<String, Integer> cols = columnIndex(headerRow);
 
                 for (int i = 1; i <= sheet.getLastRowNum(); i++) {
                     Row row = sheet.getRow(i);
-                    if (row == null || isEmptyRow(row, cols)) {
-                        continue;
+                    if (row == null) continue;
+                    for (Cell cell : row) {
+                        if (cell.getCellType() == CellType.FORMULA) throw unsafeFile();
                     }
-                    if (isInstructionRow(row, cols, format)) {
+                    if (isEmptyRow(row, cols)) continue;
+                    if (i == 1 && format == Format.LEGACY_BANK && isInstructionRow(row, cols, format)) {
                         continue;
                     }
                     dataRowCount++;
@@ -94,15 +105,19 @@ final class QuestionImportParser {
                         case JSON_COLUMNS -> parseJsonRow(row, cols);
                         case UNKNOWN -> ParsedRow.fail(List.of("无法识别的表头"));
                     };
+                    if (parsed.errors.isEmpty()) parsed = validateText(parsed);
                     if (!parsed.errors.isEmpty()) {
-                        errorRows.add(errorRecord(sheet.getSheetName(), rowNum, parsed.errors));
+                        var error = errorRecord(sheet.getSheetName(), rowNum, parsed.errors);
+                        String stem = firstNonBlank(col(row, cols, "题干"), col(row, cols, "stem"), col(row, cols, "题目内容"));
+                        error.put("stemSummary", QuestionContentFingerprint.stemSummary(stem));
+                        errorRows.add(error);
                     } else {
                         validRows.add(validRecord(sheet.getSheetName(), rowNum, parsed));
                     }
                 }
             }
 
-            if (recognizedSheets == 0) {
+            if (layout == null) {
                 throw BusinessException.of(ErrorCode.IMP_FILE_INVALID,
                         "表头不正确。请使用系统模板，或历史题库模板（一级科目、题型、题目内容、正确答案）", 422);
             }
@@ -111,30 +126,60 @@ final class QuestionImportParser {
             }
 
             Map<String, Object> preview = new LinkedHashMap<>();
+            preview.put("templateVersion", layout.name());
             preview.put("validRows", validRows);
             preview.put("errorRows", errorRows);
             return new ParseResult(validRows.size(), errorRows.size(), preview);
         } catch (BusinessException e) {
             throw e;
-        } catch (IOException e) {
+        } catch (IOException | InvalidFormatException | RuntimeException e) {
             throw BusinessException.of(ErrorCode.IMP_FILE_INVALID, "Excel 解析失败", 422);
         }
     }
 
+    private static BusinessException unsafeFile() {
+        return BusinessException.of(ErrorCode.IMP_FILE_INVALID, "只允许纯文本 .xlsx，禁止公式、宏、外部链接和嵌入对象", 422);
+    }
+
+    private static void rejectActiveContent(XSSFWorkbook workbook) throws InvalidFormatException {
+        if (!"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"
+                .equals(workbook.getPackagePart().getContentType()) || !workbook.getExternalLinksTable().isEmpty()) {
+            throw unsafeFile();
+        }
+        for (var part : workbook.getPackage().getParts()) {
+            if (part.isRelationshipPart()) continue;
+            String path = part.getPartName().getName().toLowerCase(Locale.ROOT);
+            if (path.contains("vbaproject") || path.startsWith("/xl/embeddings/") || path.startsWith("/xl/media/")
+                    || path.startsWith("/xl/externallinks/") || path.startsWith("/xl/macrosheets/")) throw unsafeFile();
+            for (var link : part.getRelationships()) {
+                if (link.getTargetMode() == TargetMode.EXTERNAL) throw unsafeFile();
+            }
+        }
+    }
+
+    private static ParsedRow validateText(ParsedRow parsed) {
+        List<String> errors = new ArrayList<>();
+        if (parsed.categoryName != null && parsed.categoryName.length() > 200) errors.add("分类名称最多 200 个字符");
+        if (parsed.knowledgePointName != null && parsed.knowledgePointName.length() > 200) errors.add("知识点名称最多 200 个字符");
+        if (!QuestionText.isPlain(parsed.stem)) errors.add("题干仅允许纯文本与换行");
+        if (!QuestionText.isPlain(parsed.explanation)) errors.add("解析仅允许纯文本与换行");
+        if (parsed.standardAnswer.stream().anyMatch(a -> !QuestionText.isPlain(a))) errors.add("正确答案仅允许纯文本与换行");
+        if (parsed.options.stream().anyMatch(o -> !(o.get("text") instanceof String s)
+                || s.isBlank() || !QuestionText.isPlain(s) || !Set.of("key", "text").containsAll(o.keySet()))) {
+            errors.add("选项必须是非空纯文本，可换行");
+        }
+        return errors.isEmpty() ? parsed : ParsedRow.fail(errors);
+    }
+
     private static Format detectFormat(Row headerRow) {
-        if (headerRow == null) {
-            return Format.UNKNOWN;
+        if (headerRow == null) return Format.UNKNOWN;
+        List<String> names = new ArrayList<>();
+        for (int i = 0; i < headerRow.getLastCellNum(); i++) {
+            names.add(normalizeHeader(cellValue(headerRow, i)));
         }
-        Set<String> names = columnIndex(headerRow).keySet();
-        if (names.contains("一级科目") && names.contains("题目内容") && names.contains("题型")) {
-            return Format.LEGACY_BANK;
-        }
-        if (names.contains("分类") && names.contains("题干") && names.contains("题型")) {
-            return Format.STANDARD;
-        }
-        if (names.contains("type") && names.contains("stem") && names.contains("options")) {
-            return Format.JSON_COLUMNS;
-        }
+        if (names.equals(STANDARD_HEADERS)) return Format.STANDARD;
+        if (names.equals(LEGACY_HEADERS)) return Format.LEGACY_BANK;
+        if (names.equals(JSON_HEADERS)) return Format.JSON_COLUMNS;
         return Format.UNKNOWN;
     }
 
@@ -268,6 +313,9 @@ final class QuestionImportParser {
             }
             options = trueFalseOptions();
         } else if ("essay".equals(type)) {
+            if (List.of("A", "B", "C", "D").stream().anyMatch(k -> !col(row, cols, "选项" + k).isEmpty())) {
+                errors.add("解答题的选项 A–D 必须为空");
+            }
             options = List.of();
         } else if (type != null) {
             boolean seenBlank = false;
@@ -288,6 +336,9 @@ final class QuestionImportParser {
             }
         }
 
+        if ("trueFalse".equals(type) && !Set.of("正确", "错误").contains(answerRaw)) {
+            errors.add("判断题答案只能填写正确或错误");
+        }
         BigDecimal score = parseScore(scoreRaw, errors);
         if (!errors.isEmpty()) {
             return ParsedRow.fail(errors);
@@ -498,6 +549,7 @@ final class QuestionImportParser {
         if ("singleChoice".equals(type) && keys.size() != 1) {
             errors.add("单选只能有一个正确答案");
         }
+        if (keys.stream().distinct().count() != keys.size()) errors.add("正确答案中不得重复填写同一选项");
         if ("multipleChoice".equals(type) && keys.size() < 2) {
             errors.add("多选至少需要两个正确答案");
         }
@@ -638,7 +690,8 @@ final class QuestionImportParser {
         return switch (cell.getCellType()) {
             case STRING -> cell.getStringCellValue() == null ? "" : cell.getStringCellValue().trim();
             case BOOLEAN -> String.valueOf(cell.getBooleanCellValue());
-            default -> DATA_FORMATTER.formatCellValue(cell).trim();
+            case FORMULA -> throw unsafeFile();
+            default -> new DataFormatter().formatCellValue(cell).trim();
         };
     }
 
@@ -661,8 +714,8 @@ final class QuestionImportParser {
         }
         try {
             BigDecimal score = new BigDecimal(raw.trim());
-            if (score.compareTo(BigDecimal.ZERO) <= 0 || score.scale() > 2) {
-                errors.add("分值必须大于 0 且最多两位小数");
+            if (score.compareTo(BigDecimal.ZERO) <= 0 || score.scale() > 2 || score.compareTo(BigDecimal.valueOf(100000000)) >= 0) {
+                errors.add("分值必须大于 0，最多 8 位整数和 2 位小数");
                 return null;
             }
             return score;
@@ -736,6 +789,10 @@ final class QuestionImportParser {
         if (joined.contains("分类") || joined.contains("科目")) {
             return "category";
         }
+        if (joined.contains("知识点")) return "knowledgePoint";
+        if (joined.contains("分值")) return "defaultScore";
+        if (joined.contains("难度") || joined.contains("难易度") || joined.contains("difficulty")) return "difficulty";
+        if (joined.contains("解析")) return "explanation";
         return "row";
     }
 

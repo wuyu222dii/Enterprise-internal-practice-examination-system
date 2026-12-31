@@ -45,7 +45,7 @@ App({
       return false
     }
     const session = this.globalData.session || wx.getStorageSync('exam_session') || {}
-    if (session.mustChangePassword) {
+    if (session.mustChangePassword && !options?.allowPasswordChange) {
       wx.reLaunch({ url: '/pages/account/account?forceChange=1' })
       return false
     }

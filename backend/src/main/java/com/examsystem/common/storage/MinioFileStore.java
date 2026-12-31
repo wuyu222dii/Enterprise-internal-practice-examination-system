@@ -21,6 +21,7 @@ import java.io.InputStream;
 import java.util.Optional;
 
 @Component
+@org.springframework.beans.factory.annotation.Qualifier("objectStore")
 @ConditionalOnProperty(name = "exam.storage.backend", havingValue = "minio")
 public class MinioFileStore implements FileStore {
 
@@ -76,8 +77,11 @@ public class MinioFileStore implements FileStore {
     public Optional<Resource> read(String fileKey) {
         try {
             client.statObject(StatObjectArgs.builder().bucket(bucket).object(fileKey).build());
+        } catch (io.minio.errors.ErrorResponseException e) {
+            if ("NoSuchKey".equals(e.errorResponse().code())) return Optional.empty();
+            throw new IllegalStateException("Failed to locate object", e);
         } catch (Exception e) {
-            return Optional.empty();
+            throw new IllegalStateException("Failed to locate object", e);
         }
         try {
             InputStream stream = client.getObject(GetObjectArgs.builder()

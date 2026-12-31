@@ -1,6 +1,7 @@
 package com.examsystem.modules.mock.entity;
 
 import com.examsystem.common.JsonColumn;
+import com.examsystem.common.protection.ProtectedColumn;
 import jakarta.persistence.*;
 import java.time.Instant;
 
@@ -10,6 +11,7 @@ public class MockAnswer {
     @Id private String id;
     @Column(name = "mock_attempt_id", nullable = false, length = 32) private String mockAttemptId;
     @Column(name = "paper_item_id", nullable = false, length = 32) private String paperItemId;
+    @Convert(converter = ProtectedColumn.Mock.class)
     @JsonColumn @Column(name = "answer_json") private String answerJson;
     @Column(name = "answer_version", nullable = false) private int answerVersion;
     @Column(name = "save_status", nullable = false, length = 20) private String saveStatus = "pending";

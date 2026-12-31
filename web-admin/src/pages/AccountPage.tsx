@@ -19,6 +19,11 @@ interface ResetPasswordResponse {
 
 export default function AccountPage() {
   const { id } = useParams<{ id: string }>()
+  return id ? <AccountDetails key={id} id={id} /> : null
+}
+
+function AccountDetails({ id }: { id: string }) {
+  const [mayGrant, setMayGrant] = useState(false)
   const [employee, setEmployee] = useState<EmployeeSummary | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -31,11 +36,12 @@ export default function AccountPage() {
   const [tempPassword, setTempPassword] = useState('')
 
   const load = useCallback(async () => {
-    if (!id) return
-    setLoading(true)
-    setError('')
     try {
-      const { data } = await apiFetch<EmployeeSummary>(`/employees/${id}`)
+      const [{ data }, actor] = await Promise.all([
+        apiFetch<EmployeeSummary>(`/employees/${id}`),
+        apiFetch<{ session: { hasOutageDisposition: boolean } }>('/auth/session'),
+      ])
+      setMayGrant(actor.data.session.hasOutageDisposition)
       setEmployee(data)
       setIsAdmin(data.isAdmin)
       setHasOutageDisposition(data.hasOutageDisposition)
@@ -52,7 +58,7 @@ export default function AccountPage() {
 
   async function handleGrants(e: FormEvent) {
     e.preventDefault()
-    if (!id || !reason.trim()) {
+    if (!reason.trim()) {
       setError('请填写授权原因')
       return
     }
@@ -76,7 +82,7 @@ export default function AccountPage() {
 
   async function handleSavePhone(e: FormEvent) {
     e.preventDefault()
-    if (!id || !phone.trim()) {
+    if (!phone.trim()) {
       setError('请填写手机号')
       return
     }
@@ -99,7 +105,6 @@ export default function AccountPage() {
   }
 
   async function handleResetPassword() {
-    if (!id) return
     if (!window.confirm('确定重置该员工密码？将生成新的临时密码。')) return
     setSubmitting(true)
     setError('')
@@ -132,7 +137,10 @@ export default function AccountPage() {
       {error && <p className="form-error">{error}</p>}
       {success && <p className="form-success">{success}</p>}
       {tempPassword && (
-        <p className="form-success">临时密码（仅显示一次）：{tempPassword}</p>
+        <p className="form-success">
+          临时密码仅显示一次，请通过安全渠道交付员工。<strong>{tempPassword}</strong>
+          <button type="button" className="btn-text" onClick={() => setTempPassword('')}>关闭</button>
+        </p>
       )}
       {loading && <p>加载中…</p>}
 
@@ -148,34 +156,40 @@ export default function AccountPage() {
               <dt>手机</dt>
               <dd>{employee.phoneMasked || '未登记'}</dd>
               <dt>状态</dt>
-              <dd>{employee.status}</dd>
+              <dd>{employee.status === 'active' ? '启用' : '停用'}</dd>
             </dl>
-            <form className="inline-form" onSubmit={handleSavePhone}>
-              <label>
-                档案手机号
-                <input
-                  type="tel"
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  placeholder="用于绑定小程序和找回密码"
-                  required
-                />
-              </label>
-              <button type="submit" className="btn-primary" disabled={submitting}>
-                {submitting ? '保存中…' : '保存手机号'}
+            {employee.hasOutageDisposition && !mayGrant ? (
+              <p className="page-desc">需具备异常处置权限，才能修改该管理员的手机号或重置密码。</p>
+            ) : <>
+              <form className="inline-form" onSubmit={handleSavePhone}>
+                <label>
+                  档案手机号
+                  <input
+                    type="tel"
+                    pattern="[0-9]{11}"
+                    maxLength={11}
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="用于绑定小程序和找回密码"
+                    required
+                  />
+                </label>
+                <button type="submit" className="btn-primary" disabled={submitting}>
+                  {submitting ? '保存中…' : '保存手机号'}
+                </button>
+              </form>
+              <p className="page-desc">
+                请使用本人唯一的档案手机号。更新后须使用新号码验证绑定、解绑和密码找回。
+              </p>
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={handleResetPassword}
+                disabled={submitting}
+              >
+                重置密码
               </button>
-            </form>
-            <p className="page-desc">
-              演示种子在未登记时为 ADMIN001=13800000001、EXAM001=13800000002。绑定、解绑和短信找回必须与档案号码一致。
-            </p>
-            <button
-              type="button"
-              className="btn-secondary"
-              onClick={handleResetPassword}
-              disabled={submitting}
-            >
-              重置密码
-            </button>
+            </>}
           </section>
 
           <section className="card">
@@ -184,38 +198,46 @@ export default function AccountPage() {
               授权变更将记录至
               {' '}
               <Link to="/audit">审计日志</Link>
-              ，请填写原因以便追溯。
+              ，请填写原因。请勿填写手机号、密码或验证码。
             </p>
+            {!mayGrant && <p className="page-desc">仅授权管理员可以变更异常处置权限。</p>}
+            {employee.status !== 'active' && <p className="page-desc">请先启用员工账号。</p>}
             <form onSubmit={handleGrants}>
-              <label className="checkbox-label">
-                <input
-                  type="checkbox"
-                  checked={isAdmin}
-                  onChange={(e) => setIsAdmin(e.target.checked)}
-                />
-                管理员权限
-              </label>
-              <label className="checkbox-label">
-                <input
-                  type="checkbox"
-                  checked={hasOutageDisposition}
-                  onChange={(e) => setHasOutageDisposition(e.target.checked)}
-                />
-                故障处置权限
-              </label>
-              <label>
-                授权原因
-                <input
-                  type="text"
-                  value={reason}
-                  onChange={(e) => setReason(e.target.value)}
-                  placeholder="必填，用于审计"
-                  required
-                />
-              </label>
-              <button type="submit" className="btn-primary" disabled={submitting}>
-                {submitting ? '保存中…' : '保存授权'}
-              </button>
+              <fieldset disabled={submitting || employee.status !== 'active' || (!mayGrant && employee.hasOutageDisposition)}>
+                <label className="checkbox-label">
+                  <input
+                    type="checkbox"
+                    checked={isAdmin}
+                    onChange={(e) => {
+                      setIsAdmin(e.target.checked)
+                      if (!e.target.checked) setHasOutageDisposition(false)
+                    }}
+                  />
+                  管理员权限
+                </label>
+                <label className="checkbox-label">
+                  <input
+                    type="checkbox"
+                    checked={hasOutageDisposition}
+                    disabled={!mayGrant || !isAdmin}
+                    onChange={(e) => setHasOutageDisposition(e.target.checked)}
+                  />
+                  异常处置权限
+                </label>
+                <label>
+                  授权原因
+                  <input
+                    type="text"
+                    value={reason}
+                    onChange={(e) => setReason(e.target.value)}
+                    placeholder="必填，用于审计"
+                    required
+                  />
+                </label>
+                <button type="submit" className="btn-primary" disabled={submitting}>
+                  {submitting ? '保存中…' : '保存授权'}
+                </button>
+              </fieldset>
             </form>
           </section>
         </>

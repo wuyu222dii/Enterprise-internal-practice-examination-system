@@ -67,9 +67,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/SessionResponse'
         '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
+          description: 工号或密码错误、账号停用及锁定均返回相同的 401 提示
 
   /auth/logout:
     post:
@@ -124,6 +122,7 @@ paths:
       operationId: authSendSms
       summary: 发送短信验证码
       security: []
+      description: 验证码 5 分钟有效，累计错 5 次后失效。无匹配档案时也返回 200，不发送短信。
       x-fr-ids: [FR-AUTH-03]
       x-page-ids: [EX-01, MP-12, AD-01]
       requestBody:
@@ -137,6 +136,8 @@ paths:
           $ref: '#/components/responses/SuccessEmpty'
         '429':
           $ref: '#/components/responses/TooManyRequests'
+        '503':
+          description: 短信密钥未配置或发送通道不可用
 
   /auth/sms/verify:
     post:
@@ -144,6 +145,7 @@ paths:
       operationId: authVerifySms
       summary: 校验短信验证码
       security: []
+      description: 验证令牌仅可使用一次，10 分钟有效，绑定用途与手机号。
       x-fr-ids: [FR-AUTH-03]
       x-page-ids: [EX-01, MP-12, AD-01]
       requestBody:
@@ -175,7 +177,8 @@ paths:
     post:
       tags: [Auth]
       operationId: authBindMiniProgram
-      summary: 小程序身份绑定
+      summary: 使用短信验证令牌和 wx.login 临时凭证绑定
+      description: 服务端直接换取身份，拒绝客户端提交的 miniProgramOpenId、openId 或 openid。仅显式启用模拟且只激活 local 或 test 配置时允许模拟换取。
       x-fr-ids: [FR-AUTH-03]
       x-page-ids: [MP-01]
       requestBody:
@@ -184,13 +187,20 @@ paths:
           application/json:
             schema:
               type: object
-              required: [verificationToken, miniProgramOpenId]
+              required: [verificationToken, code]
               properties:
-                verificationToken:
-                  type: string
-                miniProgramOpenId:
-                  type: string
+                verificationToken: { type: string, minLength: 1 }
+                code: { type: string, minLength: 1, maxLength: 512 }
+              additionalProperties: false
       responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '502':
+          $ref: '#/components/responses/WechatUpstreamError'
+        '503':
+          $ref: '#/components/responses/WechatUnavailable'
         '200':
           $ref: '#/components/responses/SuccessEmpty'
 
@@ -199,6 +209,7 @@ paths:
       tags: [Auth]
       operationId: authUnbindMiniProgram
       summary: 小程序身份解绑（需短信验证令牌）
+      description: 解绑成功后注销该员工的全部会话。
       x-fr-ids: [FR-AUTH-03]
       x-page-ids: [MP-01, MP-12]
       requestBody:
@@ -219,7 +230,8 @@ paths:
     post:
       tags: [Auth]
       operationId: authResolveMiniProgramOpenId
-      summary: 用 wx.login code 换 openId（开发环境 mock）
+      summary: 兼容接口，用 wx.login code 换取 openId
+      description: 身份绑定直接向 bind 提交新的 code，不使用本接口的结果作为绑定凭据。
       x-fr-ids: [FR-AUTH-03]
       x-page-ids: [MP-01]
       requestBody:
@@ -230,9 +242,16 @@ paths:
               type: object
               required: [code]
               properties:
-                code:
-                  type: string
+                code: { type: string, minLength: 1, maxLength: 512 }
       responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '502':
+          $ref: '#/components/responses/WechatUpstreamError'
+        '503':
+          $ref: '#/components/responses/WechatUnavailable'
         '200':
           description: openId
           content:
@@ -438,7 +457,15 @@ paths:
                   format: binary
       responses:
         '200':
-          $ref: '#/components/responses/SuccessEmpty'
+          description: 批量导入及逐行跳过原因
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/EmployeeImportResult' }
 
   /employees/{id}:
     get:
@@ -471,6 +498,7 @@ paths:
                   type: string
                 phone:
                   type: string
+                  pattern: '^[0-9]{11}$'
                 status:
                   type: string
                   enum: [active, disabled]
@@ -516,10 +544,14 @@ paths:
         '200':
           description: 凭据文件
           content:
-            application/octet-stream:
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
               schema:
                 type: string
                 format: binary
+        '403':
+          description: 仅发起人可下载
+        '410':
+          description: 已下载或已过期
 
   /employees/{id}/admin-grants:
     patch:
@@ -809,6 +841,7 @@ paths:
       tags: [Import]
       operationId: downloadImportTemplate
       summary: 下载导题模板
+      description: 固定 12 列 .xlsx，分类、知识点、题型、题干、选项 A 至 D、正确答案、解析、难度、分值。难度默认中等，分值默认 1。
       x-fr-ids: [FR-IMP-01]
       x-page-ids: [AD-08]
       parameters:
@@ -846,11 +879,20 @@ paths:
             type: string
       responses:
         '200':
-          $ref: '#/components/responses/SuccessEmpty'
+          description: 任务列表，按最后活动时间计算过期和清理
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiEnvelope'
+                  - type: object
+                    properties:
+                      data: { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/ImportTask' } }, total: { type: integer }, page: { type: integer }, pageSize: { type: integer } } }
     post:
       tags: [Import]
       operationId: createImportTask
       summary: 上传 Excel 创建导题任务
+      description: 同一题库合计最多 1,000 行、10 MiB。仅支持 .xlsx，拒绝公式、宏及外部链接。兼容历史九列和英文 JSON 列。
       x-fr-ids: [FR-IMP-01, FR-IMP-02]
       x-page-ids: [AD-08]
       requestBody:
@@ -868,7 +910,17 @@ paths:
                   type: string
       responses:
         '201':
-          $ref: '#/components/responses/SuccessEmpty'
+          description: 校验后的导入任务
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/ImportTask' }
+        '422':
+          $ref: '#/components/responses/Unprocessable'
 
   /import/tasks/{id}:
     get:
@@ -881,7 +933,15 @@ paths:
         - $ref: '#/components/parameters/ResourceId'
       responses:
         '200':
-          $ref: '#/components/responses/SuccessEmpty'
+          description: 任务摘要
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/ImportTask' }
 
   /import/tasks/{id}/preview:
     get:
@@ -910,6 +970,7 @@ paths:
       tags: [Import]
       operationId: confirmImportTask
       summary: 幂等确认导入
+      description: 显式同意待新建层级后原子写入。有并发变化时返回 409 并要求重新校验。同一任务使用相同幂等键重试返回原结果。
       x-fr-ids: [FR-IMP-04]
       x-page-ids: [AD-09]
       x-sys-ids: [SYS-02]
@@ -928,7 +989,7 @@ paths:
                   type: string
                 confirmPendingHierarchy:
                   type: boolean
-                  default: true
+                  default: false
                 hierarchyConfirm:
                   type: object
                   properties:
@@ -936,9 +997,19 @@ paths:
                       type: boolean
       responses:
         '200':
-          $ref: '#/components/responses/SuccessEmpty'
+          description: 已导入的有效行数及完成时间
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/ImportResult' }
         '409':
           $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
 
   /import/tasks/{id}/cancel:
     post:
@@ -993,7 +1064,15 @@ paths:
       x-page-ids: [MP-03]
       responses:
         '200':
-          $ref: '#/components/responses/SuccessEmpty'
+          description: 当前员工可用的题库、题量、错题和轮次
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiEnvelope'
+                  - type: object
+                    properties:
+                      data: { type: array, items: { $ref: '#/components/schemas/PracticeBank' } }
 
   /practice/sessions/active:
     get:
@@ -1038,11 +1117,31 @@ paths:
         '200':
           $ref: '#/components/responses/SuccessEmpty'
 
+  /practice/sessions/{id}/review:
+    get:
+      tags: [Practice]
+      operationId: reviewPracticeSession
+      summary: 练习结束后复盘，返回题目版本的分类与知识点名称
+      parameters:
+        - $ref: '#/components/parameters/ResourceId'
+      responses:
+        '200':
+          description: 复盘明细
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/ReviewDetail' }
+
   /practice/sessions/{id}/answers:
     post:
       tags: [Practice]
       operationId: submitPracticeAnswer
       summary: 逐题提交（即时反馈）
+      description: 只能顺序提交下一题。最后一题提交后自动 finished。同题同答案重试返回 200，改写返回 409。未答完须主动结束。
       x-fr-ids: [FR-PRA-04]
       x-page-ids: [MP-04]
       parameters:
@@ -1064,6 +1163,8 @@ paths:
       responses:
         '200':
           $ref: '#/components/responses/SuccessEmpty'
+        '409':
+          $ref: '#/components/responses/Conflict'
 
   /practice/sessions/{id}/finish:
     post:
@@ -1106,7 +1207,15 @@ paths:
             type: string
       responses:
         '200':
-          $ref: '#/components/responses/SuccessEmpty'
+          description: 分类和知识点分别包含可用题量
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiEnvelope'
+                  - type: object
+                    properties:
+                      data: { type: array, items: { $ref: '#/components/schemas/TaxonomyNode' } }
 
   /practice/wrong-book:
     get:
@@ -1118,9 +1227,24 @@ paths:
       parameters:
         - $ref: '#/components/parameters/Page'
         - $ref: '#/components/parameters/PageSize'
+        - name: questionBankId
+          in: query
+          schema: { type: string }
+        - name: history
+          in: query
+          schema: { type: boolean, default: false }
+          description: 包括已移出等全部历史状态
       responses:
         '200':
-          $ref: '#/components/responses/SuccessEmpty'
+          description: 按题库筛选错题
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiEnvelope'
+                  - type: object
+                    properties:
+                      data: { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/WrongBookItem' } }, total: { type: integer }, page: { type: integer }, pageSize: { type: integer } } }
 
   /practice/records:
     get:
@@ -1145,7 +1269,15 @@ paths:
       x-page-ids: [MP-06]
       responses:
         '200':
-          $ref: '#/components/responses/SuccessEmpty'
+          description: 可用题库和题量
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiEnvelope'
+                  - type: object
+                    properties:
+                      data: { type: array, items: { $ref: '#/components/schemas/MockBank' } }
 
   /mock/attempts/active:
     get:
@@ -1156,7 +1288,15 @@ paths:
       x-page-ids: [MP-02, MP-06]
       responses:
         '200':
-          $ref: '#/components/responses/SuccessEmpty'
+          description: 包含已确认答案的模拟尝试
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/MockProgress' }
 
   /mock/attempts:
     post:
@@ -1198,7 +1338,15 @@ paths:
         - $ref: '#/components/parameters/ResourceId'
       responses:
         '200':
-          $ref: '#/components/responses/SuccessEmpty'
+          description: 包含已确认答案的模拟尝试
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/MockProgress' }
 
   /mock/attempts/{id}/paper:
     get:
@@ -1271,7 +1419,15 @@ paths:
         - $ref: '#/components/parameters/IdempotencyKey'
       responses:
         '200':
-          $ref: '#/components/responses/SuccessEmpty'
+          description: 终态和尝试 ID
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/MockProgress' }
 
   /mock/attempts/{id}/abandon:
     post:
@@ -1284,7 +1440,15 @@ paths:
         - $ref: '#/components/parameters/ResourceId'
       responses:
         '200':
-          $ref: '#/components/responses/SuccessEmpty'
+          description: 终态和尝试 ID
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/MockProgress' }
 
   /mock/attempts/{id}/result:
     get:
@@ -1297,7 +1461,15 @@ paths:
         - $ref: '#/components/parameters/ResourceId'
       responses:
         '200':
-          $ref: '#/components/responses/SuccessEmpty'
+          description: 放弃后仅返回试题与本人作答，不披露答案、解析或评分
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/ReviewDetail' }
 
   /mock/records:
     get:
@@ -1325,16 +1497,45 @@ paths:
         - $ref: '#/components/parameters/PageSize'
       responses:
         '200':
-          $ref: '#/components/responses/SuccessEmpty'
+          description: 管理员考试列表，含历史发布信息复核标志
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        allOf:
+                          - $ref: '#/components/schemas/ExamPage'
+                          - type: object
+                            properties:
+                              items:
+                                type: array
+                                items: { $ref: '#/components/schemas/AdminExam' }
     post:
       tags: [Exam]
       operationId: createExam
       summary: 创建考试草稿
       x-fr-ids: [FR-EXM-01]
       x-page-ids: [AD-10, AD-11]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExamTitleInput'
       responses:
         '201':
-          $ref: '#/components/responses/SuccessEmpty'
+          description: 新建的考试草稿
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/AdminExam' }
 
   /admin/exams/{id}:
     get:
@@ -1347,7 +1548,15 @@ paths:
         - $ref: '#/components/parameters/ResourceId'
       responses:
         '200':
-          $ref: '#/components/responses/SuccessEmpty'
+          description: 管理端考试详情，草稿包含 wizardConfig
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/AdminExam' }
     patch:
       tags: [Exam]
       operationId: patchAdminExam
@@ -1356,6 +1565,12 @@ paths:
       x-page-ids: [AD-11, AD-13]
       parameters:
         - $ref: '#/components/parameters/ResourceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExamTitleInput'
       responses:
         '200':
           $ref: '#/components/responses/SuccessEmpty'
@@ -1382,6 +1597,12 @@ paths:
       x-page-ids: [AD-11]
       parameters:
         - $ref: '#/components/parameters/ResourceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExamBasic'
       responses:
         '200':
           $ref: '#/components/responses/SuccessEmpty'
@@ -1395,6 +1616,12 @@ paths:
       x-page-ids: [AD-11]
       parameters:
         - $ref: '#/components/parameters/ResourceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExamRules'
       responses:
         '200':
           $ref: '#/components/responses/SuccessEmpty'
@@ -1408,6 +1635,12 @@ paths:
       x-page-ids: [AD-11]
       parameters:
         - $ref: '#/components/parameters/ResourceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExamAssignments'
       responses:
         '200':
           $ref: '#/components/responses/SuccessEmpty'
@@ -1421,6 +1654,12 @@ paths:
       x-page-ids: [AD-11]
       parameters:
         - $ref: '#/components/parameters/ResourceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExamResultPolicy'
       responses:
         '200':
           $ref: '#/components/responses/SuccessEmpty'
@@ -1434,6 +1673,12 @@ paths:
       x-page-ids: [AD-11]
       parameters:
         - $ref: '#/components/parameters/ResourceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExamReview'
       responses:
         '200':
           $ref: '#/components/responses/SuccessEmpty'
@@ -1450,19 +1695,30 @@ paths:
         - $ref: '#/components/parameters/ResourceId'
       responses:
         '200':
-          $ref: '#/components/responses/SuccessEmpty'
+          description: 依据本次候选题池校验时间、规则、分值和人员。检查 ready 与 issues。
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/ExamPreflight' }
 
   /admin/exams/{id}/publish:
     post:
       tags: [Exam]
       operationId: publishExam
       summary: 发布考试
+      description: 在同一事务中重新预检，将校验使用的有序候选版本、规则与应考名单冻结。发布后修改题库不改变本场试卷。
       x-fr-ids: [FR-EXM-03]
       x-page-ids: [AD-12]
       x-sys-ids: [SYS-03]
       parameters:
         - $ref: '#/components/parameters/ResourceId'
       responses:
+        '422':
+          $ref: '#/components/responses/Unprocessable'
         '200':
           $ref: '#/components/responses/SuccessEmpty'
 
@@ -1523,7 +1779,15 @@ paths:
         - $ref: '#/components/parameters/ResourceId'
       responses:
         '200':
-          $ref: '#/components/responses/SuccessEmpty'
+          description: 按应考名单逐人汇总参与情况和成绩
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/ExamStatistics' }
 
   /exams/tasks:
     get:
@@ -1534,7 +1798,17 @@ paths:
       x-page-ids: [MP-09, EX-02]
       responses:
         '200':
-          $ref: '#/components/responses/SuccessEmpty'
+          description: 本人应考任务与开卷资格
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: '#/components/schemas/EmployeeExam' }
 
   /exams/locate:
     get:
@@ -1551,7 +1825,15 @@ paths:
             type: string
       responses:
         '200':
-          $ref: '#/components/responses/SuccessEmpty'
+          description: 本人任务详情，含在途作答和新开卷资格
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/EmployeeExam' }
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -1566,7 +1848,15 @@ paths:
         - $ref: '#/components/parameters/ResourceId'
       responses:
         '200':
-          $ref: '#/components/responses/SuccessEmpty'
+          description: 本人任务详情，含在途作答和新开卷资格
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/EmployeeExam' }
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -1581,7 +1871,15 @@ paths:
         - $ref: '#/components/parameters/ResourceId'
       responses:
         '200':
-          $ref: '#/components/responses/SuccessEmpty'
+          description: 无可恢复作答时返回空对象，交卷处理中不返回试卷
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/ExamAttemptStartResponse' }
 
   /exams/records:
     get:
@@ -1595,20 +1893,42 @@ paths:
         - $ref: '#/components/parameters/PageSize'
       responses:
         '200':
-          $ref: '#/components/responses/SuccessEmpty'
+          description: 每次作答一条，员工可见字段与单次结果使用相同的公开策略
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        allOf:
+                          - $ref: '#/components/schemas/ExamPage'
+                          - type: object
+                            properties:
+                              items:
+                                type: array
+                                items: { $ref: '#/components/schemas/EmployeeAttemptResult' }
 
   /exams/{id}/attempts:
     post:
       tags: [Attempt]
       operationId: startExamAttempt
       summary: 幂等开卷
+      description: 优先恢复本人的在途作答。新开卷须在开放窗口内、运行正常、未通过、有剩余次数、发布信息完整。作废不复用原序号。
       x-fr-ids: [FR-ATT-01, FR-ATT-02, FR-ATT-03]
       x-page-ids: [EX-03, EX-04]
       x-sys-ids: [SYS-03]
       parameters:
         - $ref: '#/components/parameters/ResourceId'
         - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false }
       responses:
+        '422':
+          $ref: '#/components/responses/Unprocessable'
         '200':
           description: 新开或返回原尝试
           content:
@@ -1637,7 +1957,7 @@ paths:
         - $ref: '#/components/parameters/ResourceId'
       responses:
         '200':
-          description: 含 timing 与已确认答案
+          description: 返回计时，只有可恢复的进行中作答包含 confirmedAnswers
           content:
             application/json:
               schema:
@@ -1658,6 +1978,8 @@ paths:
       parameters:
         - $ref: '#/components/parameters/ResourceId'
       responses:
+        '409':
+          $ref: '#/components/responses/Conflict'
         '200':
           description: 固定试卷（无标准答案）
           content:
@@ -1675,6 +1997,7 @@ paths:
       tags: [Answer]
       operationId: saveExamAnswer
       summary: 版本化保存答案
+      description: 未答题无需请求。清空用空数组和递增版本。同版本同答案幂等成功，旧版本或同版本不同答案返回 409。
       x-fr-ids: [FR-ANS-01]
       x-page-ids: [EX-04]
       x-sys-ids: [SYS-04]
@@ -1692,6 +2015,12 @@ paths:
             schema:
               $ref: '#/components/schemas/SaveAnswerRequest'
       responses:
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
         '200':
           description: 答案已确认
           content:
@@ -1711,6 +2040,7 @@ paths:
       tags: [Answer]
       operationId: submitExamAttempt
       summary: 幂等交卷
+      description: 客户端先确认已修改答案。未作答题不阻止交卷。成功返回空对象，按尝试 ID 查询结果。到期由服务端处理。
       x-fr-ids: [FR-ANS-03, FR-ANS-04]
       x-page-ids: [EX-04]
       x-sys-ids: [SYS-04]
@@ -1722,12 +2052,17 @@ paths:
           application/json:
             schema:
               type: object
+              additionalProperties: false
               properties:
                 reason:
                   type: string
-                  enum: [manual, timeout]
+                  enum: [manual]
                   default: manual
       responses:
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
         '200':
           $ref: '#/components/responses/SuccessEmpty'
         '409':
@@ -1772,7 +2107,15 @@ paths:
         - $ref: '#/components/parameters/ResourceId'
       responses:
         '200':
-          $ref: '#/components/responses/SuccessEmpty'
+          description: 按应考名单逐人汇总参与情况和成绩
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/ExamStatistics' }
 
   /admin/exams/{id}/scores/employees:
     get:
@@ -1786,8 +2129,25 @@ paths:
         - $ref: '#/components/parameters/Page'
         - $ref: '#/components/parameters/PageSize'
       responses:
+        '422':
+          $ref: '#/components/responses/Unprocessable'
         '200':
-          $ref: '#/components/responses/SuccessEmpty'
+          description: 以发布名单为准，每名应考员工一行，含未开卷员工
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        allOf:
+                          - $ref: '#/components/schemas/ExamPage'
+                          - type: object
+                            properties:
+                              items:
+                                type: array
+                                items: { $ref: '#/components/schemas/OfficialScoreRow' }
 
   /admin/exams/{id}/attempts:
     get:
@@ -1800,9 +2160,30 @@ paths:
         - $ref: '#/components/parameters/ResourceId'
         - $ref: '#/components/parameters/Page'
         - $ref: '#/components/parameters/PageSize'
+        - name: employeeId
+          in: query
+          description: 按员工筛选该场所有尝试，包括作废记录
+          schema: { type: string }
       responses:
+        '422':
+          $ref: '#/components/responses/Unprocessable'
         '200':
-          $ref: '#/components/responses/SuccessEmpty'
+          description: 每次尝试一条，保留当次得分与内部说明
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        allOf:
+                          - $ref: '#/components/schemas/ExamPage'
+                          - type: object
+                            properties:
+                              items:
+                                type: array
+                                items: { $ref: '#/components/schemas/AdminAttempt' }
 
   /admin/exams/{id}/attempts/{attemptId}:
     get:
@@ -1820,13 +2201,22 @@ paths:
             type: string
       responses:
         '200':
-          $ref: '#/components/responses/SuccessEmpty'
+          description: 管理员查看单次试卷和评分依据
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/AdminAttemptDetail' }
 
   /admin/exams/{id}/attempts/{attemptId}/void:
     post:
       tags: [Score]
       operationId: voidExamAttempt
-      summary: 作废尝试并重算
+      summary: 作废一次，固定返还一次并重算官方成绩
+      description: 仅可作废进行中或已完成的作答。重复请求不再返还，不覆盖原说明。保留原卷和当次得分。
       x-fr-ids: [FR-SCR-03]
       x-page-ids: [AD-15]
       x-sys-ids: [SYS-04]
@@ -1845,13 +2235,15 @@ paths:
               type: object
               required: [employeeVisibleReason, internalReason]
               properties:
-                employeeVisibleReason:
-                  type: string
-                internalReason:
-                  type: string
-                refundAttempt:
-                  type: boolean
+                employeeVisibleReason: { type: string, minLength: 1 }
+                internalReason: { type: string, minLength: 1 }
       responses:
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
         '200':
           $ref: '#/components/responses/SuccessEmpty'
 
@@ -1865,22 +2257,10 @@ paths:
       x-sys-ids: [SYS-06]
       parameters:
         - $ref: '#/components/parameters/ResourceId'
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                format:
-                  type: string
-                  enum: [xlsx]
-                  default: xlsx
-                includeSheets:
-                  type: array
-                  items:
-                    type: string
-                    enum: [officialSummary, allAttempts]
+      description: 固定生成官方汇总和全部尝试两张表。取消后仅生成历史文件，结果锁定且未取消时禁止导出。
       responses:
+        '409':
+          $ref: '#/components/responses/Conflict'
         '202':
           description: 导出任务已创建
           content:
@@ -1938,6 +2318,15 @@ paths:
           schema:
             type: string
       responses:
+        '410':
+          description: 文件自任务创建起 24 小时后过期
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
         '200':
           description: xlsx 二进制
           content:
@@ -1959,14 +2348,22 @@ paths:
         - $ref: '#/components/parameters/PageSize'
       responses:
         '200':
-          $ref: '#/components/responses/SuccessEmpty'
+          description: 故障列表
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiEnvelope'
+                  - type: object
+                    properties:
+                      data: { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/OutageEvent' } }, total: { type: integer }, page: { type: integer }, pageSize: { type: integer } } }
 
   /admin/outage-events/detect:
     post:
       tags: [Outage]
       operationId: detectOutageEvents
       summary: 监控注入/检测故障并暂停受影响考试
-      description: 生产由健康探针调用。管理员不得用手工创建改写事实字段。
+      description: 仅显式开启的本地或测试环境允许注入，使用 UTC 时间。需管理员及故障处置权限。
       x-fr-ids: [FR-OPS-01]
       x-page-ids: [AD-13]
       requestBody:
@@ -1975,6 +2372,7 @@ paths:
             schema:
               type: object
               properties:
+                candidateStartedAt: { type: string, format: date-time }
                 affectedExamIds:
                   type: array
                   items:
@@ -1996,13 +2394,22 @@ paths:
         - $ref: '#/components/parameters/ResourceId'
       responses:
         '200':
-          $ref: '#/components/responses/SuccessEmpty'
+          description: 故障状态与提案
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/OutageEvent' }
 
   /admin/outage-events/{id}/proposals/{version}/confirm:
     post:
       tags: [Outage]
       operationId: confirmOutageProposal
       summary: 确认故障提案并补时
+      description: 需管理员及故障处置权限。结果锁定时返回 409 REP_RESULT_LOCKED。
       x-fr-ids: [FR-OPS-02]
       x-page-ids: [AD-13]
       x-sys-ids: [SYS-05]
@@ -2014,13 +2421,16 @@ paths:
           schema:
             type: integer
       requestBody:
+        required: true
         content:
           application/json:
             schema:
               type: object
+              required: [confirmationNote]
               properties:
                 confirmationNote:
                   type: string
+                  minLength: 1
       responses:
         '200':
           $ref: '#/components/responses/SuccessEmpty'
@@ -2032,6 +2442,7 @@ paths:
       tags: [Outage]
       operationId: rejectOutageProposal
       summary: 驳回提案进入复核
+      description: 需管理员及故障处置权限。结果锁定时返回 409 REP_RESULT_LOCKED。
       x-fr-ids: [FR-OPS-02]
       x-page-ids: [AD-13]
       parameters:
@@ -2051,9 +2462,43 @@ paths:
               properties:
                 rejectReason:
                   type: string
+                  minLength: 1
       responses:
         '200':
           $ref: '#/components/responses/SuccessEmpty'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /admin/audit-logs/export:
+    get:
+      tags: [Audit]
+      operationId: exportAuditLogs
+      summary: 管理员按列表查询条件导出当前页审计日志，最多 500 条
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - name: pageSize
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 500, default: 20 }
+        - name: actionType
+          in: query
+          schema:
+            type: string
+        - name: targetType
+          in: query
+          schema:
+            type: string
+        - name: targetId
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: JSON 附件
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PagedAuditLogs' }
+        '403':
+          $ref: '#/components/responses/Forbidden'
 
   /admin/audit-logs/integrity:
     get:
@@ -2076,11 +2521,9 @@ paths:
       x-sys-ids: [SYS-07]
       parameters:
         - $ref: '#/components/parameters/Page'
-        - $ref: '#/components/parameters/PageSize'
-        - name: actorId
+        - name: pageSize
           in: query
-          schema:
-            type: string
+          schema: { type: integer, minimum: 1, maximum: 500, default: 20 }
         - name: actionType
           in: query
           schema:
@@ -2093,19 +2536,17 @@ paths:
           in: query
           schema:
             type: string
-        - name: from
-          in: query
-          schema:
-            type: string
-            format: date-time
-        - name: to
-          in: query
-          schema:
-            type: string
-            format: date-time
       responses:
         '200':
-          $ref: '#/components/responses/SuccessEmpty'
+          description: 追加式审计日志
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/PagedAuditLogs' }
 
 components:
   securitySchemes:
@@ -2147,6 +2588,16 @@ components:
       description: 幂等键，见 00-API设计说明
 
   responses:
+    WechatUnavailable:
+      description: 微信配置缺失，或当前环境不允许模拟身份
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    WechatUpstreamError:
+      description: 微信登录服务暂不可用
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
     SuccessEmpty:
       description: 成功
       content:
@@ -2230,7 +2681,7 @@ components:
         message:
           type: string
         details:
-          type: object
+          type: [object, 'null']
           additionalProperties: true
 
     ErrorCode:
@@ -2257,6 +2708,14 @@ components:
         - ANS_ATTEMPT_TERMINATED
         - ANS_IN_OBSERVATION
         - SCR_SUBMIT_IN_PROGRESS
+        - SCR_ATTEMPT_NOT_VOIDABLE
+        - REP_RESULT_LOCKED
+        - REP_EXPORT_NOT_READY
+        - REP_EXPORT_EXPIRED
+        - EXM_SNAPSHOT_MISSING
+        - VALIDATION_ERROR
+        - NOT_FOUND
+        - INTERNAL_ERROR
         - OPS_PROPOSAL_STALE
         - OPS_NOT_AUTHORIZED
         - SEC_FORBIDDEN
@@ -2328,9 +2787,10 @@ components:
       properties:
         phone:
           type: string
+          pattern: '^[0-9]{11}$'
         purpose:
           type: string
-          enum: [bindMiniProgram, resetPassword, unbindPhone, unbindMiniProgram]
+          enum: [resetPassword, bindMiniProgram, unbindMiniProgram]
 
     SmsVerifyRequest:
       type: object
@@ -2338,10 +2798,12 @@ components:
       properties:
         phone:
           type: string
+          pattern: '^[0-9]{11}$'
         code:
           type: string
         purpose:
           type: string
+          enum: [resetPassword, bindMiniProgram, unbindMiniProgram]
 
     Department:
       type: object
@@ -2401,7 +2863,7 @@ components:
 
     CreateEmployeeRequest:
       type: object
-      required: [employeeNo, displayName, departmentPath]
+      required: [employeeNo, displayName, departmentPath, phone]
       properties:
         employeeNo:
           type: string
@@ -2411,6 +2873,7 @@ components:
           type: string
         phone:
           type: string
+          pattern: '^[0-9]{11}$'
 
     CreateEmployeeResponse:
       type: object
@@ -2450,7 +2913,8 @@ components:
         explanation:
           type: string
         categoryId:
-          type: string
+          type: [string, 'null']
+          description: 修订时指定分类，历史快照缺失时为 null
         knowledgePointId:
           type: [string, 'null']
         difficulty:
@@ -2469,6 +2933,8 @@ components:
               type: string
             questionId:
               type: string
+            categoryName: { type: [string, 'null'], description: 版本创建时的分类名 }
+            knowledgePointName: { type: [string, 'null'], description: 版本创建时的知识点名 }
             versionNo:
               type: integer
             status:
@@ -2478,15 +2944,164 @@ components:
               type: string
               format: date-time
 
+    EmployeeImportResult:
+      type: object
+      properties:
+        batchId: { type: string }
+        importedCount: { type: integer }
+        skippedCount: { type: integer }
+        credentialBatchId: { type: [string, 'null'] }
+        skippedRows:
+          type: array
+          items:
+            type: object
+            properties:
+              row: { type: integer }
+              reason: { type: string }
+
+    ImportTask:
+      type: object
+      properties:
+        id: { type: string }
+        questionBankId: { type: string }
+        createdBy: { type: string }
+        createdAt: { type: string, format: date-time }
+        lastActivityAt: { type: string, format: date-time, description: 上传、校验、确认或下载时更新 }
+        completedAt: { type: [string, 'null'], format: date-time }
+        status: { type: string, enum: [uploaded, parsing, preview_ready, needs_revalidation, completed, failed, cancelled, expired] }
+        templateVersion: { type: [string, 'null'] }
+        totalCount: { type: integer }
+        importableCount: { type: integer }
+        errorCount: { type: integer }
+        importedCount: { type: integer }
+        confirmAllowed: { type: boolean }
+        fileAvailable: { type: boolean }
+
+    ImportResult:
+      type: object
+      properties:
+        taskId: { type: string }
+        status: { const: completed }
+        importedCount: { type: integer }
+        completedAt: { type: string, format: date-time }
+
+    PracticeBank:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        availableCount: { type: integer }
+        wrongBookCount: { type: integer }
+        roundCompleted: { type: boolean }
+        sequentialRestartAvailable: { type: boolean }
+        sequentialLastQuestionId: { type: [string, 'null'] }
+
+    TaxonomyNode:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        availableCount: { type: integer }
+        knowledgePoints:
+          type: array
+          items: { $ref: '#/components/schemas/TaxonomyNode' }
+
+    WrongBookItem:
+      type: object
+      properties:
+        questionId: { type: string }
+        questionVersionId: { type: string }
+        disabled: { type: boolean }
+        wrongCount: { type: integer }
+        lastWrongAt: { type: string, format: date-time }
+
+    MockBank:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        availableCount: { type: integer }
+
+    MockProgress:
+      type: object
+      properties:
+        id: { type: string }
+        status: { type: string, enum: [in_progress, completed, terminated] }
+        confirmedAnswers: { type: array, items: { type: object } }
+
+    ReviewDetail:
+      type: object
+      properties:
+        status: { type: string }
+        correctCount: { type: integer }
+        wrongCount: { type: integer }
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              stem: { type: string }
+              categoryName: { type: [string, 'null'] }
+              knowledgePointName: { type: [string, 'null'] }
+
+    OutageEvent:
+      type: object
+      properties:
+        id: { type: string }
+        status: { type: string, enum: [detected, resolved, closed] }
+        phase: { type: string, enum: [detected, awaitingConfirmation, underReview, resolved, closed] }
+        affectedExamIds: { type: array, items: { type: string } }
+        lockedExamIds: { type: array, items: { type: string } }
+        candidateStartedAt: { type: [string, 'null'], format: date-time }
+        openIntervalEnd: { type: [string, 'null'], format: date-time }
+
+    PagedAuditLogs:
+      type: object
+      properties:
+        page: { type: integer }
+        pageSize: { type: integer, maximum: 500 }
+        total: { type: integer }
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string }
+              occurredAt: { type: string, format: date-time }
+              actorEmployeeId: { type: [string, 'null'] }
+              actorRole: { type: [string, 'null'] }
+              actionType: { type: string }
+              outcome: { type: [string, 'null'] }
+              clientIp: { type: [string, 'null'] }
+              targetType: { type: string }
+              targetId: { type: [string, 'null'] }
+              requestId: { type: [string, 'null'] }
+              chainSeq: { type: integer }
+
     ImportPreview:
       type: object
       properties:
+        templateVersion: { type: [string, 'null'] }
+        totalCount: { type: integer }
+        lastActivityAt: { type: string, format: date-time }
+        validRows: { type: array, items: { type: object } }
+        errorRows:
+          type: array
+          items:
+            type: object
+            properties:
+              sheetName: { type: string }
+              rowNum: { type: integer }
+              errorType: { type: string, enum: [validation, duplicate, conflict] }
+              field: { type: string }
+              stemSummary: { type: string }
+              message: { type: string }
         taskId:
           type: string
         status:
           type: string
         confirmToken:
-          type: string
+          type: [string, 'null']
         importableCount:
           type: integer
         errorCount:
@@ -2501,6 +3116,7 @@ components:
       type: object
       required: [questionBankId, mode]
       properties:
+        restartRound: { type: boolean, default: false }
         questionBankId:
           type: string
         mode:
@@ -2515,7 +3131,9 @@ components:
               type: [string, 'null']
         questionCount:
           type: integer
-          enum: [10, 20, 50]
+          minimum: 1
+          maximum: 50
+          description: 常规为 10、20 或 50，错题可选不超过 50 题的全部待练记录
 
     CreateMockAttemptRequest:
       type: object
@@ -2586,9 +3204,11 @@ components:
 
     SaveAnswerRequest:
       type: object
+      additionalProperties: false
       required: [answer, answerVersion]
       properties:
         answer:
+          description: 空数组显式清空，重试使用同一版本和相同内容
           type: array
           items:
             type: string
@@ -2612,6 +3232,250 @@ components:
         confirmedAt:
           type: string
           format: date-time
+
+    ExamPage:
+      type: object
+      required: [items, total, page, pageSize]
+      properties:
+        items: { type: array, items: { type: object } }
+        total: { type: integer, minimum: 0 }
+        page: { type: integer, minimum: 1 }
+        pageSize: { type: integer, minimum: 1, maximum: 100 }
+
+    ExamTitleInput:
+      type: object
+      properties:
+        title: { type: string }
+        description: { type: [string, 'null'] }
+
+    ExamBasic:
+      description: 草稿可暂存。预检与发布要求停止新开卷时间同时晚于开放时间和服务端当前时间。
+      allOf:
+        - $ref: '#/components/schemas/ExamTitleInput'
+        - type: object
+          properties:
+            openStartAt: { type: [string, 'null'], format: date-time }
+            stopAttemptAt: { type: [string, 'null'], format: date-time }
+
+    ExamRules:
+      type: object
+      description: 发布时要求时长 1 至 480 分钟，次数 1 至 10 次，及格分介于 0 与总分之间，最多 50 条规则、10 个不同题库、100 题。候选版本并集上限为 50,000 个，由服务端冻结。
+      properties:
+        durationMinutes: { type: integer }
+        maxAttempts: { type: integer }
+        passingScore: { type: number }
+        paperMode: { type: string, enum: [rules, fixedBank] }
+        fixedBankId: { type: string }
+        scorePerQuestion: { type: number }
+        ruleLines:
+          type: array
+          items:
+            type: object
+            properties:
+              lineOrder: { type: integer }
+              bankId: { type: string }
+              categoryId: { type: string }
+              knowledgePointId: { type: string }
+              difficulty: { type: string }
+              type:
+                anyOf:
+                  - $ref: '#/components/schemas/QuestionType'
+                  - const: ''
+              drawCount: { type: integer }
+              scorePerQuestion: { type: number }
+
+    ExamAssignments:
+      type: object
+      description: 应考名单须为 1 至 2,000 人。
+      properties:
+        mode: { type: string, enum: [allActive, byDepartment, selected] }
+        departmentIds: { type: array, items: { type: string } }
+        employeeIds: { type: array, items: { type: string } }
+        employeeNos: { type: array, items: { type: string } }
+
+    ExamResultPolicy:
+      type: object
+      properties:
+        revealTiming: { type: string, enum: [afterSubmit, afterExamEnd] }
+        showScore: { type: boolean }
+        showPassConclusion: { type: boolean }
+        passingScoreVisible: { type: boolean, description: 需同时公开通过结论 }
+        showCorrectCount: { type: boolean }
+        showWrongCount: { type: boolean }
+        showAnswers: { type: boolean }
+        showExplanation: { type: boolean }
+
+    ExamReview:
+      type: object
+      properties:
+        acknowledged: { type: boolean }
+
+    AdminExam:
+      allOf:
+        - $ref: '#/components/schemas/ExamBasic'
+        - type: object
+          properties:
+            id: { type: string }
+            lifecycle: { $ref: '#/components/schemas/ExamLifecycle' }
+            runStatus: { $ref: '#/components/schemas/ExamRunStatus' }
+            examCode: { type: [string, 'null'] }
+            resultLocked: { type: boolean }
+            reviewRequired: { type: boolean, description: 已发布场次缺少题池快照或可靠及格分时为真 }
+            reviewReason: { type: string }
+            wizardConfig:
+              type: object
+              description: 管理端草稿详情按已保存的步骤返回
+              properties:
+                basic: { $ref: '#/components/schemas/ExamBasic' }
+                rules: { $ref: '#/components/schemas/ExamRules' }
+                assignments: { $ref: '#/components/schemas/ExamAssignments' }
+                resultPolicy: { $ref: '#/components/schemas/ExamResultPolicy' }
+                review: { $ref: '#/components/schemas/ExamReview' }
+
+    ExamPreflight:
+      type: object
+      required: [examId, ready, passed, totalQuestions, totalScore, assigneeCount, issues]
+      properties:
+        examId: { type: string }
+        ready: { type: boolean }
+        totalQuestions: { type: integer }
+        totalScore: { type: number }
+        assigneeCount: { type: integer }
+        passed: { type: boolean, description: 与 ready 相同 }
+        issues:
+          type: array
+          items:
+            type: object
+            properties:
+              code: { type: string }
+              message: { type: string }
+              ruleLineIndex: { type: integer, minimum: 0 }
+              otherLineIndex: { type: integer, minimum: 0 }
+              required: { type: integer }
+              available: { type: integer }
+              shortage: { type: integer, description: 候选不足时所需题数与可用题数之差 }
+
+    EmployeeExam:
+      allOf:
+        - $ref: '#/components/schemas/ExamBasic'
+        - type: object
+          required: [id, canStartNewAttempt, remainingAttempts, usedAttempts]
+          properties:
+            id: { type: string }
+            examCode: { type: [string, 'null'] }
+            portalUrl: { type: [string, 'null'] }
+            durationMinutes: { type: integer }
+            maxAttempts: { type: integer }
+            lifecycle: { $ref: '#/components/schemas/ExamLifecycle' }
+            runStatus: { $ref: '#/components/schemas/ExamRunStatus' }
+            participationLabel: { type: string }
+            participationStatus: { type: string }
+            resultState: { type: string, enum: [available, closing, locked, cancelled] }
+            resultLocked: { type: boolean }
+            activeAttemptId: { type: string, description: 有在途作答时优先恢复 }
+            ruleSummary:
+              type: object
+              properties:
+                durationMinutes: { type: integer }
+                maxAttempts: { type: integer }
+                stopAttemptAt: { type: [string, 'null'], format: date-time }
+            latestAttemptId: { type: string }
+            attemptStatus: { $ref: '#/components/schemas/AttemptStatus' }
+            employeeVisibleReason: { type: [string, 'null'] }
+            canStartNewAttempt: { type: boolean }
+            remainingAttempts: { type: integer, minimum: 0 }
+            usedAttempts: { type: integer, minimum: 0 }
+
+    ExamStatistics:
+      type: object
+      required: [examId, lifecycle, runStatus, resultLocked, participation, results, attemptCount]
+      properties:
+        examId: { type: string }
+        lifecycle: { $ref: '#/components/schemas/ExamLifecycle' }
+        runStatus: { $ref: '#/components/schemas/ExamRunStatus' }
+        resultLocked: { type: boolean }
+        endBlockReason: { type: [string, 'null'] }
+        closingRemainingSeconds: { type: integer }
+        statisticsNote: { type: string }
+        attemptCount: { type: integer }
+        attentionAttempts: { type: array, items: { type: object } }
+        participation:
+          type: object
+          properties:
+            assignedCount: { type: integer }
+            joinedCount: { type: integer }
+            notStartedCount: { type: integer }
+            absentCount: { type: integer }
+            inProgressCount: { type: integer }
+            completedCount: { type: integer }
+            voidedCount: { type: integer, description: 已参加且无在途或有效交卷的人数 }
+        results:
+          type: object
+          properties:
+            passedCount: { type: integer }
+            failedCount: { type: integer }
+            officialValidCount: { type: integer }
+            noValidScoreCount: { type: integer }
+            passRate: { type: [number, 'null'], description: 通过人数除以应考人数乘 100 }
+            averageScore: { type: [number, 'null'], description: 仅按有有效官方成绩的员工计算 }
+            maxScore: { type: [number, 'null'] }
+            minScore: { type: [number, 'null'] }
+
+    OfficialScoreRow:
+      type: object
+      description: 取最高有效分，同分取最早提交的作答。无有效成绩时官方作答、得分、结论和用时留空。
+      properties:
+        employeeId: { type: string }
+        employeeNo: { type: string }
+        displayName: { type: string }
+        departmentPath: { type: string }
+        participationStatus: { type: string }
+        totalAttempts: { type: integer }
+        validAttempts: { type: integer }
+        officialAttemptId: { type: [string, 'null'] }
+        officialAttemptNumber: { type: [integer, 'null'] }
+        totalScore: { type: [number, 'null'] }
+        maxScore: { type: [number, 'null'] }
+        passed: { type: [boolean, 'null'] }
+        effectiveSeconds: { type: [integer, 'null'] }
+
+    AdminAttempt:
+      type: object
+      properties:
+        attemptId: { type: string }
+        employeeId: { type: string }
+        attemptNumber: { type: integer }
+        attemptStatus: { $ref: '#/components/schemas/AttemptStatus' }
+        voided: { type: boolean }
+        startedAt: { type: string, format: date-time }
+        submittedAt: { type: [string, 'null'], format: date-time }
+        employeeVisibleReason: { type: [string, 'null'] }
+        internalReason: { type: [string, 'null'], description: 仅管理员可见 }
+        totalScore: { type: [number, 'null'] }
+        maxScore: { type: [number, 'null'] }
+        passed: { type: [boolean, 'null'] }
+
+    AdminAttemptDetail:
+      allOf:
+        - $ref: '#/components/schemas/AdminAttempt'
+        - type: object
+          properties:
+            examId: { type: string }
+            lifecycle: { $ref: '#/components/schemas/ExamLifecycle' }
+            resultLocked: { type: boolean }
+            paper:
+              type: object
+              properties:
+                attemptId: { type: string }
+                items:
+                  type: array
+                  items:
+                    allOf:
+                      - $ref: '#/components/schemas/PaperItem'
+                      - type: object
+                        properties:
+                          employeeAnswer: { type: array, items: { type: string } }
+                          standardAnswer: { type: array, items: { type: string } }
 
     ExamLifecycle:
       type: string
@@ -2639,6 +3503,7 @@ components:
 
     ExamAttemptStartResponse:
       type: object
+      description: 有在途作答时包含状态、序号与计时。仅 inProgress 返回 paper。无在途作答时 active-attempt 返回空对象。
       properties:
         attemptId:
           type: string
@@ -2679,6 +3544,7 @@ components:
         timing:
           $ref: '#/components/schemas/AttemptTiming'
         confirmedAnswers:
+          description: 仅可恢复的进行中作答返回该字段。
           type: array
           items:
             $ref: '#/components/schemas/ConfirmedAnswer'
@@ -2695,7 +3561,15 @@ components:
 
     ResultVisibility:
       type: object
+      description: 汇总按公开时机和字段开关控制。整场结束且本人无合法机会后才允许按答案、解析开关分别复盘。
+      required: [summaryVisible, revealTiming, showScore, passConclusionVisible, passingScoreVisible, showCorrectCount, showWrongCount, perItemReviewAllowed, showAnswers, showExplanation]
       properties:
+        revealTiming: { type: string, enum: [afterSubmit, afterExamEnd] }
+        showScore: { type: boolean }
+        showCorrectCount: { type: boolean }
+        showWrongCount: { type: boolean }
+        showAnswers: { type: boolean, description: 控制 userAnswer、standardAnswer 和 isCorrect }
+        showExplanation: { type: boolean, description: 仅控制 explanation }
         summaryVisible:
           type: boolean
         passingScoreVisible:
@@ -2707,7 +3581,23 @@ components:
 
     EmployeeAttemptResult:
       type: object
+      description: 单次作答实际获准披露的内容。未授权字段省略。未公开结论时同时省略 passed 和 passingScore。
+      required: [attemptId, examId, attemptNumber, attemptStatus, voided, visibility, remainingAttempts, canStartNewAttempt]
       properties:
+        examTitle: { type: string }
+        examCode: { type: [string, 'null'] }
+        startedAt: { type: string, format: date-time }
+        attemptNumber: { type: integer }
+        attemptStatus: { $ref: '#/components/schemas/AttemptStatus' }
+        runStatus: { $ref: '#/components/schemas/ExamRunStatus' }
+        voided: { type: boolean }
+        employeeVisibleReason: { type: [string, 'null'] }
+        activeAttemptId: { type: string }
+        canStartNewAttempt: { type: boolean }
+        usedAttempts: { type: integer, minimum: 0 }
+        passed: { type: boolean }
+        correctCount: { type: integer }
+        wrongCount: { type: integer }
         attemptId:
           type: string
         examId:
@@ -2738,15 +3628,15 @@ components:
           type: [number, 'null']
         passingScore:
           type: [number, 'null']
-        retakeNeutralMessage:
-          type: [string, 'null']
         items:
-          type: [array, 'null']
+          type: array
+          description: 仅 perItemReviewAllowed 为真时返回。仅公开解析时省略用户答案、标准答案和正误。
           items:
             type: object
             properties:
               itemId:
                 type: string
+              stem: { type: string }
               isCorrect:
                 type: boolean
               userAnswer:

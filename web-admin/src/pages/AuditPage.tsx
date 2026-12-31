@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
-import { apiFetch } from '../api/client'
+import { apiDownload, apiFetch } from '../api/client'
 import { formatEnterpriseTime } from '../formatTime'
 
 interface AuditLog {
   id: string
   occurredAt: string
   actorEmployeeId: string | null
+  actorRole?: string
+  outcome?: string
+  clientIp?: string
   actionType: string
   targetType: string
   targetId: string
@@ -25,12 +28,14 @@ interface PagedAuditLogs {
 interface IntegrityReport {
   valid: boolean
   checkedCount: number
+  unlinkedCount?: number
   firstBrokenId: string | null
   message: string
   repairAllowed: boolean
 }
 
 export default function AuditPage() {
+  const [query, setQuery] = useState('')
   const [logs, setLogs] = useState<AuditLog[]>([])
   const [total, setTotal] = useState(0)
   const [loading, setLoading] = useState(true)
@@ -50,6 +55,7 @@ export default function AuditPage() {
       if (filters.targetType.trim()) params.set('targetType', filters.targetType.trim())
       if (filters.targetId.trim()) params.set('targetId', filters.targetId.trim())
       const { data } = await apiFetch<PagedAuditLogs>(`/admin/audit-logs?${params.toString()}`)
+      setQuery(params.toString())
       setLogs(data.items)
       setTotal(data.total)
       try {
@@ -85,6 +91,9 @@ export default function AuditPage() {
       {integrity && integrity.valid && (
         <p className="integrity-ok">哈希链完整（已校验 {integrity.checkedCount} 条）。审计日志只追加、不可改删。</p>
       )}
+      {!!integrity?.unlinkedCount && <p className="integrity-banner">
+        另有 {integrity.unlinkedCount} 条历史日志未入链，无法校验。
+      </p>}
       {integrity && !integrity.valid && (
         <p className="integrity-banner">
           {integrity.message}
@@ -122,6 +131,11 @@ export default function AuditPage() {
           <button type="submit" className="btn-primary">
             筛选
           </button>
+          <button type="button" disabled={loading || !query || !logs.length}
+            onClick={() => apiDownload('/admin/audit-logs/export?' + query, 'audit.json')
+              .catch(() => setError('导出审计日志失败'))}>
+            导出筛选结果（最新 50 条）
+          </button>
         </form>
       </section>
 
@@ -136,7 +150,9 @@ export default function AuditPage() {
               <tr>
                 <th>时间</th>
                 <th>操作者</th>
+                <th>身份 / 来源</th>
                 <th>动作</th>
+                <th>执行结果</th>
                 <th>目标类型</th>
                 <th>目标 ID</th>
                 <th>原因</th>
@@ -148,7 +164,9 @@ export default function AuditPage() {
                 <tr key={log.id}>
                   <td>{formatEnterpriseTime(log.occurredAt)}</td>
                   <td>{log.actorEmployeeId ?? '—'}</td>
+                  <td>{log.actorRole ?? '—'} · {log.clientIp ?? '—'}</td>
                   <td>{log.actionType}</td>
+                  <td>{log.outcome === 'success' ? '成功' : log.outcome === 'failure' ? '失败' : log.outcome ?? '—'}</td>
                   <td>{log.targetType}</td>
                   <td>{log.targetId}</td>
                   <td>{log.reason ?? '—'}</td>

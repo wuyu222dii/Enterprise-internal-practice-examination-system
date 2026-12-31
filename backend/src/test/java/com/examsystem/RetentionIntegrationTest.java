@@ -27,7 +27,8 @@ class RetentionIntegrationTest {
     private JdbcTemplate jdbcTemplate;
 
     @Test
-    void practiceOlderThanTwoYearsIsPurgedWhileRecentExamAttemptRemains() {
+    @org.springframework.transaction.annotation.Transactional
+    void retentionUsesClosureAndProtectsActiveExams() {
         String oldSessionId = "ps_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
         jdbcTemplate.update(
                 """
@@ -38,7 +39,7 @@ class RetentionIntegrationTest {
                 oldSessionId,
                 Timestamp.from(Instant.now().minus(800, ChronoUnit.DAYS))
         );
-        String recentAttemptId = "att_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+        String oldAttemptId = "att_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
         Instant now = Instant.now();
         jdbcTemplate.update(
                 """
@@ -47,11 +48,11 @@ class RetentionIntegrationTest {
                          attention_flag, started_at, expires_at, voided, created_at, updated_at)
                         VALUES (?, 'exm_demo', 'emp_exam', 'epv_demo', 9, 'completed', FALSE, ?, ?, FALSE, ?, ?)
                         """,
-                recentAttemptId,
-                Timestamp.from(now.minus(10, ChronoUnit.DAYS)),
-                Timestamp.from(now.minus(10, ChronoUnit.DAYS).plus(1, ChronoUnit.HOURS)),
-                Timestamp.from(now.minus(10, ChronoUnit.DAYS)),
-                Timestamp.from(now.minus(10, ChronoUnit.DAYS))
+                oldAttemptId,
+                Timestamp.from(now.minus(2200, ChronoUnit.DAYS)),
+                Timestamp.from(now.minus(2200, ChronoUnit.DAYS).plus(1, ChronoUnit.HOURS)),
+                Timestamp.from(now.minus(2200, ChronoUnit.DAYS)),
+                Timestamp.from(now.minus(2200, ChronoUnit.DAYS))
         );
 
         retentionService.purgeExpired();
@@ -59,10 +60,15 @@ class RetentionIntegrationTest {
         Integer sessions = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM practice_sessions WHERE id = ?", Integer.class, oldSessionId);
         Integer attempts = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM exam_attempts WHERE id = ?", Integer.class, recentAttemptId);
+                "SELECT COUNT(*) FROM exam_attempts WHERE id = ?", Integer.class, oldAttemptId);
         assertThat(sessions).isZero();
         assertThat(attempts).isEqualTo(1);
 
-        jdbcTemplate.update("DELETE FROM exam_attempts WHERE id = ?", recentAttemptId);
+        jdbcTemplate.update("UPDATE exams SET lifecycle='cancelled', closed_at=? WHERE id='exm_demo'", Timestamp.from(now));
+        retentionService.purgeExpired();
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM exam_attempts WHERE id=?", Integer.class, oldAttemptId)).isOne();
+        jdbcTemplate.update("UPDATE exams SET closed_at=? WHERE id='exm_demo'", Timestamp.from(now.minus(1900, ChronoUnit.DAYS)));
+        retentionService.purgeExpired();
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM exam_attempts WHERE id=?", Integer.class, oldAttemptId)).isZero();
     }
 }

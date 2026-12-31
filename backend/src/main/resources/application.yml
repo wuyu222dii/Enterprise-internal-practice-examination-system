@@ -1,4 +1,10 @@
 spring:
+  autoconfigure:
+    exclude: org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration
+  servlet:
+    multipart:
+      max-file-size: 10MB
+      max-request-size: 12MB
   application:
     name: exam-backend
   datasource:
@@ -47,11 +53,12 @@ server:
     threads:
       max: 300
       min-spare: 30
-    # 500 employees opening their paper inside the same 60-second window arrive as a connection
-    # burst; the default accept queue of 100 makes the kernel reset the surplus connections.
+    # The OS caps this backlog. Check the first listener's effective queue before a 500-user burst.
     accept-count: 1000
     max-connections: 10000
     connection-timeout: 20s
+    # Preserve idle connections between normal 20-second answer saves.
+    keep-alive-timeout: 60s
 
 exam:
   security:
@@ -81,9 +88,9 @@ exam:
       template-id: ${EXAM_SMS_TENCENT_TEMPLATE_ID:}
   retention:
     enabled: true
+    interval-ms: 60000
     import-confirm-days: 30
     import-file-days: 180
-    export-hours: 24
     credential-hours: 24
     exam-record-days: 1825
     practice-record-days: 730
@@ -93,14 +100,12 @@ exam:
   observation:
     window-seconds: 20
   scheduler:
-    auto-submit-ms: 60000
+    auto-submit-ms: 5000
   outage:
     probe-enabled: true
-    observation-window-ms: 15000
-    probe-interval-ms: 5000
-    compensation-minutes: 15
+    probe-interval-ms: 2000
   wechat:
-    mock-openid: ${EXAM_WECHAT_MOCK_OPENID:true}
+    mock-openid: ${EXAM_WECHAT_MOCK_OPENID:false}
     app-id: ${EXAM_WECHAT_APP_ID:}
     app-secret: ${EXAM_WECHAT_APP_SECRET:}
   portal:

@@ -2,7 +2,7 @@
   <view class="card" wx:if="{{loading}}">加载中…</view>
   <view class="card" wx:if="{{error}}">
     <view class="error">{{error}}</view>
-    <navigator url="/pages/exam-tasks/exam-tasks">返回任务列表</navigator>
+    <navigator url="/pages/exam-tasks/exam-tasks" open-type="switchTab">返回任务列表</navigator>
   </view>
 
   <view class="card" wx:if="{{exam && !loading}}">
@@ -17,7 +17,8 @@
       <view class="domain-cell"><text class="dt">结果</text><text class="dd">{{domain.result}}</text></view>
     </view>
     <view class="notice" wx:if="{{statusHint}}">{{statusHint}}</view>
-    <view class="notice" wx:if="{{cancelled && exam.employeeVisibleReason}}">{{exam.employeeVisibleReason}}</view>
+    <view class="notice" wx:if="{{!cancelled && exam.attemptStatus === 'voided'}}">上次作答已作废。{{exam.employeeVisibleReason || ''}}</view>
+    <navigator wx:if="{{exam.latestAttemptId && !exam.activeAttemptId}}" url="/pages/records/records?tab=exam" class="back-link">查看正式考试记录</navigator>
 
     <view class="field" wx:if="{{exam.durationMinutes}}">
       <text class="label">时长</text>

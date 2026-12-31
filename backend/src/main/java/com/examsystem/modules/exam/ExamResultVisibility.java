@@ -18,34 +18,28 @@ final class ExamResultVisibility {
     ) {
         Map<String, Object> policy = resultPolicy == null ? Map.of() : resultPolicy;
         String revealTiming = stringVal(policy.get("revealTiming"), "afterSubmit");
-        boolean timingOk = !"afterExamEnd".equals(revealTiming) || "ended".equals(lifecycle);
-        boolean summaryVisible = submittedAndAvailable && timingOk;
-        boolean answersAllowed = summaryVisible && resolveAnswersAllowed(policy);
+        boolean timingOk = "afterSubmit".equals(revealTiming) || "ended".equals(lifecycle);
+        boolean summaryVisible = submittedAndAvailable && timingOk && boolVal(policy.get("summaryVisible"), true);
+        boolean passVisible = summaryVisible && firstBool(policy, "showPassConclusion", "passConclusionVisible");
+        boolean review = summaryVisible && "ended".equals(lifecycle);
+        boolean answers = review && firstBool(policy, "showAnswers", "perItemReviewAllowed");
+        boolean explanation = review && boolVal(policy.get("showExplanation"), false);
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("summaryVisible", summaryVisible);
         map.put("revealTiming", revealTiming);
         map.put("showScore", summaryVisible && boolVal(policy.get("showScore"), true));
-        map.put("passingScoreVisible", summaryVisible && boolVal(policy.get("passingScoreVisible"), false));
-        map.put("passConclusionVisible", summaryVisible && firstBool(policy, "showPassConclusion", "passConclusionVisible"));
+        map.put("passingScoreVisible", passVisible && boolVal(policy.get("passingScoreVisible"), false));
+        map.put("passConclusionVisible", passVisible);
         map.put("showCorrectCount", summaryVisible && boolVal(policy.get("showCorrectCount"), false));
         map.put("showWrongCount", summaryVisible && boolVal(policy.get("showWrongCount"), false));
-        map.put("perItemReviewAllowed", answersAllowed);
-        map.put("showExplanation", summaryVisible && boolVal(policy.get("showExplanation"), answersAllowed));
+        map.put("perItemReviewAllowed", answers || explanation);
+        map.put("showAnswers", answers);
+        map.put("showExplanation", explanation);
         return map;
     }
 
     static boolean flag(Map<String, Object> visibility, String key) {
         return Boolean.TRUE.equals(visibility.get(key));
-    }
-
-    private static boolean resolveAnswersAllowed(Map<String, Object> policy) {
-        if (policy.containsKey("perItemReviewAllowed")) {
-            return boolVal(policy.get("perItemReviewAllowed"), false);
-        }
-        if (policy.containsKey("showAnswers")) {
-            return boolVal(policy.get("showAnswers"), false);
-        }
-        return false;
     }
 
     private static boolean firstBool(Map<String, Object> policy, String primary, String alias) {

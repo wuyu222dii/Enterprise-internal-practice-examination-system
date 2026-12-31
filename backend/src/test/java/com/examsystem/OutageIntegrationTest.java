@@ -91,7 +91,9 @@ class OutageIntegrationTest {
                 .andExpect(status().isOk());
 
         Instant expiresAfter = attemptRepository.findById(attemptId).orElseThrow().getExpiresAt();
-        assertThat(expiresAfter).isEqualTo(expiresBefore.plusSeconds(15 * 60));
+        assertThat(expiresAfter).isAfter(expiresBefore);
+        assertThat(expiresAfter).isEqualTo(expiresBefore.plusSeconds(
+                attemptRepository.findById(attemptId).orElseThrow().getCompensationSeconds()));
 
         mockMvc.perform(post("/admin/outage-events/" + eventId + "/proposals/" + version + "/confirm")
                         .header("Authorization", "Bearer " + adminToken)

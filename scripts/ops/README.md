@@ -1,40 +1,41 @@
-# 备份与恢复（DR-01 / DR-02）
+# 备份、恢复与监控
 
-开发端口：PostgreSQL **5433**、Redis **6380**、MinIO **19000**。
+## 加密备份
+
+要求 OpenSSL 3 的 CMS AES-256-GCM、PostgreSQL 客户端或 Docker Compose。备份机只放接收方的公开证书，恢复私钥、应用密钥与业务数据分开保管。使用受信任且受访问控制的备份源，滚动保留至少 90 天，每季度恢复到空库核对。脚本不会自动删除旧备份。
 
 ```bash
-chmod +x scripts/ops/backup.sh scripts/ops/restore.sh
+export EXAM_BACKUP_CERT=/secure/recipient.pem
+export BACKUP_DIR=/protected/backups
+export EXAM_OBJECT_ROOT=/protected/exam-objects
+export PGHOST=127.0.0.1 PGPORT=5433 PGUSER=exam PGDATABASE=exam_system
 scripts/ops/backup.sh
-scripts/ops/restore.sh scripts/ops/backups/pg_latest.sql
 ```
 
-## 确认点（DR-01）
+脚本输出 UTC 时间目录。数据库为 `database.cms`。对象备份只纳入逻辑目录 `imports/` 和 `exports/`，有对象时生成 `objects.cms`。不复制 Redis 会话、`credentials/` 或 MinIO 的底层数据卷。使用 MinIO 时应提供相同目录结构的只读逻辑副本，或使用已排除凭据的独立加密备份。省略 `EXAM_OBJECT_ROOT` 只备份 PostgreSQL。备份时协调文件写入和清理以获得一致的副本。
 
-1. PostgreSQL 逻辑备份可独立恢复到空库
-2. Redis 会话可丢弃并靠重新登录重建（RPO 以已确认写入的 PostgreSQL 为准）
-3. 对象存储恢复时排除 `credentials/`（ACC-02 凭据不进备份）
-4. 应用 `GET /api/v1/actuator/health` 在恢复后为 UP，管理员可登录
+## 恢复演练
 
-## 生产窗口检查单（本期只勾选，不在本机全量切换）
+使用新的空数据库、新对象目录及空的 Redis 会话库。设置 `PGHOST` 时使用本机 PostgreSQL 客户端，否则在仓库 Compose 的 postgres 服务内执行。使用 PostgreSQL 的标准凭据机制。下面假设数据库已由运维人员创建。
 
-切换窗口前：
+```bash
+export PGDATABASE=exam_recovery
+export EXAM_RESTORE_KEY=/offline/recipient.key
+export EXAM_RESTORE_OBJECTS=/protected/recovery/new-objects
+scripts/ops/restore.sh /protected/backups/已核对的时间目录
+```
 
-- [ ] 备份：`scripts/ops/backup.sh` 成功，对象含 PostgreSQL dump，排除 `credentials/`
-- [ ] 恢复演练记录：对空库跑过 `restore.sh`（可在演练库，不必动生产）
-- [ ] 存储：生产 `EXAM_STORAGE_BACKEND=minio`；本地开发保持 `local`
-- [ ] Prometheus 抓取 `/api/v1/actuator/prometheus`（**需认证**：管理员 Bearer 或内网反代），health 告警已接值班
-- [ ] PERF 全量空表仍空则不得把本机抽样当作发布门禁通过
+恢复脚本先校验密文，拒绝覆盖已有业务表，数据库在单个事务中恢复。启动恢复实例时指向新库和新对象目录，提供原来的字段与对象密钥，仅首次设置脚本返回的 `EXAM_RESTORE_ID`。应用校验审计链并追加 `data.restore`。恢复失败在运维端保留退出码和日志，不能指望离线数据库写入失败审计。不得将离线私钥交给业务服务。
 
-切换窗口中：
+## 生产窗口检查单
 
-- [ ] 通知管理员暂停发布新考试（可选）
-- [ ] 执行备份 → 切换 → `GET /api/v1/actuator/health` = UP
-- [ ] 管理员登录 + 抽查一场监控页 lifecycle
+- [ ] 验证备份、密钥隔离、对象目录白名单、至少 90 天保留和上次季度演练记录。
+- [ ] 在空库演练，复核同一场考试重登、原卷、确认答案版本、保存、交卷、成绩及恢复审计。
+- [ ] DR-01 单独验证同步持久化，在四个确认点切换主节点，逐笔比对事务、快照、答案、结果和日志。周期备份不能证明 RPO 为零。
+- [ ] DR-02 从首次告警和最早影响中较早者开始计时，至登录、续答、保存与交卷全部恢复为止。
+- [ ] 核对生产 HTTPS、MinIO、短信、微信、CORS 及内网认证监控。独立压测机完成 PERF 后按[生产检查单](../../docs/07-部署运维/01-生产非功能关门检查单.md)执行切换。
+- [ ] 切换前保留旧库、旧对象和旧版本的回退路径。切换后先比对确认点和新增写入，再决定回退，禁止用旧备份直接覆盖在线库。
 
-回滚：用窗口前 dump 跑 `restore.sh`，应用配置回到上一版本。
+## 分钟可用性
 
-密钥：MinIO access/secret 只放环境变量或密钥管理，不进 git（见仓库根目录 `.env.example`）。
-
-Prometheus：`/api/v1/actuator/prometheus` 需认证（管理员 Bearer 或内网反代）。生产 CORS 用 `EXAM_CORS_ORIGIN_PATTERNS`。长周期留存见应用配置 `exam.retention.exam-record-days` / `practice-record-days` / `audit-record-days`。
-
-PERF-01~03 必须在独立压测机跑 `scripts/load-test/run-full-perf.sh`。禁止把本机抽样抄进验收追踪空表。
+运行 `python3 scripts/ops/availability.py --demo` 查看模拟月报，`--demo-input` 查看输入样例，`--scenario 文件路径` 复核其他月份。输入采用已核对的中断、维护公告及考试开放和收尾区间。真实监控需另接入核心流程探针、请求结果和告警值班。

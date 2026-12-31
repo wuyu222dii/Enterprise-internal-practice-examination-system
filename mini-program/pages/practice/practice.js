@@ -1,250 +1,142 @@
-const MODE_TITLE = {
-  sequential: '顺序练习',
-  random: '随机练习',
-  targeted: '专项练习',
-}
-
-const COUNT_OPTIONS = [10, 20, 50]
-const COUNT_LABELS = ['10题', '20题', '50题']
-
+const { request, choices, endPractice } = require('../../utils/learning')
 const app = getApp()
+const MODE_TITLE = { sequential: '顺序练习', random: '随机练习', targeted: '专项练习' }
 
 Page({
   data: {
-    mode: 'targeted',
-    modeTitle: '专项练习',
     banks: [],
     activeSession: null,
     selectedBankId: '',
     selectedBankName: '',
-    questionCount: 10,
-    countLabels: COUNT_LABELS,
     categories: [],
-    categoryNames: ['全部分类'],
     selectedCategoryIndex: 0,
-    selectedCategoryName: '全部分类',
-    knowledgePoints: [],
-    kpNames: ['全部知识点'],
     selectedKpIndex: 0,
-    selectedKpName: '全部知识点',
-    restartRound: false,
-    sequentialRestartAvailable: false,
     loading: false,
     starting: false,
     error: '',
+    ...choices(0),
   },
 
   onLoad(options) {
-    const mode = options.mode && MODE_TITLE[options.mode] ? options.mode : 'targeted'
-    this.setData({
-      mode,
-      modeTitle: MODE_TITLE[mode],
-    })
+    const mode = MODE_TITLE[options.mode] ? options.mode : 'targeted'
+    this.setData({ mode, modeTitle: MODE_TITLE[mode] })
     wx.setNavigationBarTitle({ title: MODE_TITLE[mode] })
   },
 
-  onShow() {
-    if (!app.requireAccess()) {
-      return
-    }
-    this.loadData()
-  },
-
-  loadData() {
+  async onShow() {
+    if (!app.requireAccess()) return
     this.setData({ loading: true, error: '' })
-    Promise.all([this.fetchBanks(), this.fetchActiveSession()])
-      .catch(() => {
-        this.setData({ error: '加载失败' })
-      })
-      .finally(() => {
-        this.setData({ loading: false })
-      })
+    try {
+      const [banks, activeSession] = await Promise.all([request('/practice/banks'), request('/practice/sessions/active')])
+      this.setData({ banks, activeSession: activeSession.id ? activeSession : null })
+      const selected = banks.find((bank) => bank.id === this.data.selectedBankId) || banks[0]
+      if (selected) await this.selectBank(selected)
+    } catch (err) {
+      this.setData({ error: err.message })
+    } finally {
+      this.setData({ loading: false })
+    }
   },
 
-  fetchBanks() {
-    return new Promise((resolve, reject) => {
-      wx.request({
-        url: `${app.globalData.apiBase}/practice/banks`,
-        header: app.authHeader(),
-        success: (res) => {
-          if (res.statusCode === 200 && Array.isArray(res.data?.data)) {
-            const banks = res.data.data
-            const selectedBankId = this.data.selectedBankId || banks[0]?.id || ''
-            const selected = banks.find((bank) => bank.id === selectedBankId) || banks[0]
-            this.setData({
-              banks,
-              selectedBankId: selected?.id || '',
-              selectedBankName: selected?.name || '',
-              sequentialRestartAvailable: !!selected?.sequentialRestartAvailable,
-              restartRound: false,
-            })
-            if (this.data.mode === 'targeted' && selected?.id) {
-              this.fetchTaxonomy(selected.id).then(resolve).catch(reject)
-            } else {
-              resolve()
-            }
-          } else {
-            reject()
-          }
-        },
-        fail: reject,
-      })
-    })
-  },
-
-  fetchTaxonomy(bankId) {
-    return new Promise((resolve, reject) => {
-      wx.request({
-        url: `${app.globalData.apiBase}/practice/banks/${bankId}/taxonomy`,
-        header: app.authHeader(),
-        success: (res) => {
-          if (res.statusCode === 200 && Array.isArray(res.data?.data)) {
-            const categories = res.data.data
-            const categoryNames = ['全部分类'].concat(categories.map((item) => item.name))
-            this.setData({
-              categories,
-              categoryNames,
-              selectedCategoryIndex: 0,
-              selectedCategoryName: '全部分类',
-              knowledgePoints: [],
-              kpNames: ['全部知识点'],
-              selectedKpIndex: 0,
-              selectedKpName: '全部知识点',
-            })
-            resolve()
-          } else {
-            reject()
-          }
-        },
-        fail: reject,
-      })
-    })
-  },
-
-  fetchActiveSession() {
-    return new Promise((resolve, reject) => {
-      wx.request({
-        url: `${app.globalData.apiBase}/practice/sessions/active`,
-        header: app.authHeader(),
-        success: (res) => {
-          if (res.statusCode === 200 && res.data?.data?.id) {
-            this.setData({ activeSession: res.data.data })
-          } else {
-            this.setData({ activeSession: null })
-          }
-          resolve()
-        },
-        fail: reject,
-      })
-    })
-  },
-
-  onBankChange(e) {
-    const idx = Number(e.detail.value)
-    const bank = this.data.banks[idx]
-    if (!bank) return
+  async selectBank(bank) {
+    const targeted = this.data.mode === 'targeted'
     this.setData({
       selectedBankId: bank.id,
       selectedBankName: bank.name,
-      sequentialRestartAvailable: !!bank.sequentialRestartAvailable,
-      restartRound: false,
+      roundCompleted: !!bank.roundCompleted,
+      ...choices(targeted ? 0 : bank.availableCount),
+      categories: [],
+      categoryNames: ['请选择分类'],
+      selectedCategoryIndex: 0,
+      selectedCategoryName: '请选择分类',
+      knowledgePoints: [],
+      kpNames: ['全部知识点'],
+      selectedKpIndex: 0,
+      selectedKpName: '全部知识点',
+      error: '',
     })
-    if (this.data.mode === 'targeted') {
-      this.fetchTaxonomy(bank.id)
+    if (targeted) {
+      try {
+        const categories = await request('/practice/banks/' + bank.id + '/taxonomy')
+        if (this.data.selectedBankId === bank.id) {
+          this.setData({ categories, categoryNames: ['请选择分类', ...categories.map((item) => item.name)] })
+        }
+      } catch (err) {
+        this.setData({ error: err.message })
+      }
     }
   },
 
+  onBankChange(e) {
+    const bank = this.data.banks[Number(e.detail.value)]
+    if (bank) this.selectBank(bank)
+  },
+
   onCategoryChange(e) {
-    const idx = Number(e.detail.value)
-    const category = this.data.categories[idx - 1]
+    const index = Number(e.detail.value)
+    const category = this.data.categories[index - 1]
     const knowledgePoints = category?.knowledgePoints || []
     this.setData({
-      selectedCategoryIndex: idx,
-      selectedCategoryName: this.data.categoryNames[idx] || '全部分类',
+      selectedCategoryIndex: index,
+      selectedCategoryName: this.data.categoryNames[index],
       knowledgePoints,
-      kpNames: ['全部知识点'].concat(knowledgePoints.map((item) => item.name)),
+      kpNames: ['全部知识点', ...knowledgePoints.map((point) => point.name)],
       selectedKpIndex: 0,
       selectedKpName: '全部知识点',
+      ...choices(category?.availableCount || 0),
     })
   },
 
   onKpChange(e) {
-    const idx = Number(e.detail.value)
-    this.setData({
-      selectedKpIndex: idx,
-      selectedKpName: this.data.kpNames[idx] || '全部知识点',
-    })
+    const index = Number(e.detail.value)
+    const scope = this.data.knowledgePoints[index - 1] || this.data.categories[this.data.selectedCategoryIndex - 1]
+    this.setData({ selectedKpIndex: index, selectedKpName: this.data.kpNames[index], ...choices(scope?.availableCount || 0) })
   },
 
   onCountChange(e) {
-    this.setData({ questionCount: COUNT_OPTIONS[Number(e.detail.value)] || 10 })
-  },
-
-  onToggleRestart() {
-    this.setData({ restartRound: !this.data.restartRound })
+    const countIndex = Number(e.detail.value)
+    this.setData({ countIndex, questionCount: this.data.counts[countIndex] })
   },
 
   onContinue() {
-    const { activeSession } = this.data
-    if (activeSession?.id) {
-      wx.navigateTo({
-        url: `/pages/practice-session/practice-session?id=${activeSession.id}`,
-      })
-    }
+    wx.navigateTo({ url: '/pages/practice-session/practice-session?id=' + this.data.activeSession.id })
+  },
+
+  onEnd() {
+    endPractice(this.data.activeSession.id, () => this.onShow())
   },
 
   onStart() {
+    if (this.data.mode === 'sequential' && this.data.roundCompleted) {
+      wx.showModal({
+        title: '本轮已完成',
+        content: '确认从本题库第一道可用题重新开始吗？',
+        success: ({ confirm }) => { if (confirm) this.start(true) },
+      })
+    } else {
+      this.start(false)
+    }
+  },
+
+  async start(restartRound) {
     const { selectedBankId, questionCount, mode, selectedCategoryIndex, selectedKpIndex, categories, knowledgePoints } = this.data
-    if (!selectedBankId) {
-      this.setData({ error: '请选择题库' })
-      return
-    }
-    const payload = {
-      questionBankId: selectedBankId,
-      mode,
-      questionCount,
-    }
-    if (mode === 'sequential' && this.data.restartRound) {
-      payload.restartRound = true
-    }
+    if (!selectedBankId || this.data.starting || this.data.activeSession) return
+    const payload = { questionBankId: selectedBankId, mode }
+    if (mode === 'sequential') payload.restartRound = restartRound
+    else payload.questionCount = questionCount
     if (mode === 'targeted') {
-      const category = selectedCategoryIndex > 0 ? categories[selectedCategoryIndex - 1] : null
-      const knowledgePoint = selectedKpIndex > 0 ? knowledgePoints[selectedKpIndex - 1] : null
-      if (!category && !knowledgePoint) {
-        this.setData({ error: '专项练习请选择分类或知识点' })
-        return
-      }
-      payload.scope = {}
-      if (category) payload.scope.categoryId = category.id
-      if (knowledgePoint) payload.scope.knowledgePointId = knowledgePoint.id
+      payload.scope = { categoryId: categories[selectedCategoryIndex - 1]?.id }
+      if (selectedKpIndex) payload.scope.knowledgePointId = knowledgePoints[selectedKpIndex - 1].id
     }
     this.setData({ starting: true, error: '' })
-    wx.request({
-      url: `${app.globalData.apiBase}/practice/sessions`,
-      method: 'POST',
-      header: {
-        ...app.authHeader(),
-        'Content-Type': 'application/json',
-      },
-      data: payload,
-      success: (res) => {
-        if ((res.statusCode === 201 || res.statusCode === 200) && res.data?.data?.id) {
-          wx.navigateTo({
-            url: `/pages/practice-session/practice-session?id=${res.data.data.id}`,
-          })
-        } else if (res.statusCode === 409) {
-          this.setData({ error: '已有进行中的练习，请先继续或结束' })
-          this.fetchActiveSession()
-        } else {
-          this.setData({ error: res.data?.error?.message || '开始练习失败' })
-        }
-      },
-      fail: () => {
-        this.setData({ error: '网络错误' })
-      },
-      complete: () => {
-        this.setData({ starting: false })
-      },
-    })
+    try {
+      const session = await request('/practice/sessions', 'POST', payload)
+      wx.navigateTo({ url: '/pages/practice-session/practice-session?id=' + session.id })
+    } catch (err) {
+      if (err.status === 409 || err.status === 422) await this.onShow()
+      this.setData({ error: err.message })
+    } finally {
+      this.setData({ starting: false })
+    }
   },
 })

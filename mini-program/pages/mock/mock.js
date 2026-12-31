@@ -1,3 +1,4 @@
+const { choices } = require('../../utils/learning')
 const app = getApp()
 
 Page({
@@ -6,7 +7,7 @@ Page({
     activeAttempt: null,
     selectedBankId: '',
     selectedBankName: '',
-    questionCount: 10,
+    ...choices(0),
     durationMinutes: 30,
     loading: false,
     starting: false,
@@ -42,6 +43,7 @@ Page({
             this.setData({
               banks,
               selectedBankId: banks[0]?.id || '',
+              ...choices(banks[0]?.availableCount || 0),
               selectedBankName: banks[0]?.name || '',
             })
             resolve()
@@ -76,18 +78,17 @@ Page({
     const idx = Number(e.detail.value)
     const bank = this.data.banks[idx]
     if (bank) {
-      this.setData({ selectedBankId: bank.id, selectedBankName: bank.name })
+      this.setData({ selectedBankId: bank.id, selectedBankName: bank.name, ...choices(bank.availableCount) })
     }
   },
 
   onCountChange(e) {
-    const counts = [10, 20, 50]
-    this.setData({ questionCount: counts[Number(e.detail.value)] || 10 })
+    const countIndex = Number(e.detail.value)
+    this.setData({ countIndex, questionCount: this.data.counts[countIndex] })
   },
 
   onDurationChange(e) {
-    const durations = [30, 60, 90]
-    this.setData({ durationMinutes: durations[Number(e.detail.value)] || 30 })
+    this.setData({ durationMinutes: Number(e.detail.value) })
   },
 
   onContinue() {
@@ -101,6 +102,11 @@ Page({
 
   onStart() {
     const { selectedBankId, questionCount, durationMinutes } = this.data
+    if (this.data.starting || this.data.activeAttempt || !questionCount) return
+    if (!Number.isInteger(durationMinutes) || durationMinutes < 10 || durationMinutes > 180) {
+      this.setData({ error: '时长须为 10 至 180 分钟的整数' })
+      return
+    }
     if (!selectedBankId) {
       this.setData({ error: '请选择题库' })
       return

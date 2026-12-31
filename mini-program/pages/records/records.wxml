@@ -51,12 +51,15 @@
         data-review="{{item.canReview ? 1 : 0}}"
         bindtap="onOpenExamReview"
       >
-        <view class="record-title">{{item.examTitle || '正式考试'}}</view>
+        <view class="record-title">{{item.examTitle || '正式考试'}} · 第 {{item.attemptNumber}} 次</view>
         <view class="record-meta">{{item.lifecycleLabel}} · {{item.fact}}</view>
         <view class="record-meta" wx:if="{{item.submittedAtText}}">提交时间 {{item.submittedAtText}}</view>
         <view class="record-meta" wx:if="{{item.summary}}">{{item.summary}}</view>
         <view class="record-notice" wx:if="{{item.notice}}">{{item.notice}}</view>
+        <view class="record-meta" wx:if="{{item.opportunity}}">{{item.opportunity}}</view>
+        <view class="record-meta" wx:if="{{item.canReview}}">查看逐题复盘</view>
       </view>
+      <button wx:if="{{examHasMore}}" loading="{{loading}}" bindtap="onMoreExams">加载更多考试记录</button>
       <view wx:if="{{!loading && examRecords.length === 0}}" class="stub">暂无正式考试记录</view>
     </view>
 

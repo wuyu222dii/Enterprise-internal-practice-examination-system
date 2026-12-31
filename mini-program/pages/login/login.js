@@ -102,7 +102,7 @@ Page({
       data: { phone, purpose: 'resetPassword' },
       success: (res) => {
         if (res.statusCode === 200) {
-          this.setData({ forgotStep: 'verify', success: '验证码已发送' })
+          this.setData({ forgotStep: 'verify', success: '若号码已登记，请在 5 分钟内使用验证码' })
         } else {
           this.setData({ error: res.data?.error?.message || '发送失败，请稍后重试' })
         }
@@ -183,7 +183,7 @@ Page({
           })
           wx.showToast({ title: '密码已重置', icon: 'success' })
         } else {
-          this.setData({ error: res.data?.error?.message || '重置失败' })
+          this.setData({ resetToken: '', forgotStep: 'idle', code: '', newPassword: '', error: (res.data?.error?.message || '重置失败') + '，请重新验证短信' })
         }
       },
       fail: () => {

@@ -1,66 +1,65 @@
 package com.examsystem.modules.auth;
 
-import com.examsystem.common.BusinessException;
-import com.examsystem.common.ErrorCode;
-import com.examsystem.common.IdGenerator;
-import com.examsystem.common.LogSanitizer;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
-import java.time.temporal.ChronoUnit;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.HashMap;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.UUID;
 
 @Service
 @Profile("test")
 public class InMemorySmsVerificationService implements SmsVerificationService {
-
-    private static final Logger log = LoggerFactory.getLogger(InMemorySmsVerificationService.class);
-    private static final int CODE_TTL_MINUTES = 5;
-    private static final int TOKEN_TTL_MINUTES = 10;
-
-    private final Map<String, CodeEntry> codes = new ConcurrentHashMap<>();
-    private final Map<String, TokenEntry> tokens = new ConcurrentHashMap<>();
+    private final Map<String, Entry> codes = new HashMap<>();
+    private final Map<String, Entry> tokens = new HashMap<>();
+    private final Map<String, Quota> quotas = new HashMap<>();
 
     @Override
-    public void sendCode(String phone, String purpose) {
-        String code = "123456";
-        codes.put(key(phone, purpose), new CodeEntry(code, Instant.now().plus(CODE_TTL_MINUTES, ChronoUnit.MINUTES)));
-        log.info("[SMS Mock] phone={} purpose={} code={}", LogSanitizer.maskPhone(phone), purpose, code);
-    }
-
-    @Override
-    public VerificationResult verifyCode(String phone, String code, String purpose) {
-        CodeEntry entry = codes.get(key(phone, purpose));
-        if (entry == null || entry.expiresAt.isBefore(Instant.now()) || !entry.code.equals(code)) {
-            throw BusinessException.of(ErrorCode.AUTH_INVALID_CREDENTIALS, "验证码无效或已过期", 401);
+    public synchronized void sendCode(String phone, String purpose, String employeeId) {
+        Instant now = Instant.now();
+        Quota quota = quotas.get(phone);
+        LocalDate day = LocalDate.now(ZoneId.of("Asia/Shanghai"));
+        int sent = quota != null && day.equals(quota.day) ? quota.sent : 0;
+        if ((quota != null && quota.nextSend.isAfter(now)) || sent >= 5) {
+            throw SmsVerificationService.rateLimited();
         }
-        codes.remove(key(phone, purpose));
-        String token = IdGenerator.newId("vrf");
-        Instant expiresAt = Instant.now().plus(TOKEN_TTL_MINUTES, ChronoUnit.MINUTES);
-        tokens.put(token, new TokenEntry(phone, purpose, expiresAt));
-        return new VerificationResult(token, expiresAt, phone, purpose);
+        quotas.put(phone, new Quota(day, sent + 1, now.plusSeconds(60)));
+        if (employeeId != null) {
+            codes.put(phone + ":" + purpose, new Entry(phone, purpose, employeeId, now.plusSeconds(300), 0));
+        }
     }
 
     @Override
-    public VerificationResult consumeVerificationToken(String token) {
-        TokenEntry entry = tokens.remove(token);
-        if (entry == null || entry.expiresAt.isBefore(Instant.now())) {
-            throw BusinessException.of(ErrorCode.AUTH_INVALID_CREDENTIALS, "验证令牌无效或已过期", 401);
+    public synchronized VerificationResult verifyCode(String phone, String code, String purpose, String employeeId) {
+        String key = phone + ":" + purpose;
+        Entry entry = codes.remove(key);
+        if (entry == null || !entry.expiresAt.isAfter(Instant.now())) {
+            throw SmsVerificationService.invalidCode();
         }
-        return new VerificationResult(token, entry.expiresAt, entry.phone, entry.purpose);
+        if (!"123456".equals(code) || !entry.employeeId.equals(employeeId)) {
+            if (entry.failed < 4) {
+                codes.put(key, new Entry(phone, purpose, entry.employeeId, entry.expiresAt, entry.failed + 1));
+            }
+            throw SmsVerificationService.invalidCode();
+        }
+        String token = "vrf_" + UUID.randomUUID();
+        Instant expires = Instant.now().plusSeconds(600);
+        tokens.put(token, new Entry(phone, purpose, employeeId, expires, 0));
+        return new VerificationResult(token, expires);
     }
 
-    private String key(String phone, String purpose) {
-        return phone + ":" + purpose;
+    @Override
+    public synchronized void consumeVerificationToken(String token, String phone, String purpose, String employeeId) {
+        Entry entry = tokens.remove(token);
+        if (entry == null || !entry.expiresAt.isAfter(Instant.now()) || !entry.phone.equals(phone)
+                || !entry.purpose.equals(purpose) || !entry.employeeId.equals(employeeId)) {
+            throw SmsVerificationService.invalidCode();
+        }
     }
 
-    private record CodeEntry(String code, Instant expiresAt) {
-    }
-
-    private record TokenEntry(String phone, String purpose, Instant expiresAt) {
-    }
+    private record Entry(String phone, String purpose, String employeeId, Instant expiresAt, int failed) {}
+    private record Quota(LocalDate day, int sent, Instant nextSend) {}
 }

@@ -3,6 +3,11 @@ package com.examsystem.modules.mock;
 import com.examsystem.common.BusinessException;
 import com.examsystem.common.ErrorCode;
 import com.examsystem.common.IdGenerator;
+import com.examsystem.common.IdempotencyService;
+import com.examsystem.modules.organization.entity.Employee;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
+import jakarta.persistence.PersistenceContext;
 import com.examsystem.common.JsonHelper;
 import com.examsystem.common.PageDto;
 import com.examsystem.common.PaperHelper;
@@ -43,6 +48,9 @@ import java.util.stream.Collectors;
 @Service
 public class MockService {
 
+    @PersistenceContext
+    private EntityManager entityManager;
+    private final IdempotencyService idempotencyService;
     private final MockAttemptRepository attemptRepository;
     private final MockPaperItemRepository paperItemRepository;
     private final MockAnswerRepository answerRepository;
@@ -52,6 +60,7 @@ public class MockService {
     private final ScoringService scoringService;
 
     public MockService(
+            IdempotencyService idempotencyService,
             MockAttemptRepository attemptRepository,
             MockPaperItemRepository paperItemRepository,
             MockAnswerRepository answerRepository,
@@ -60,6 +69,7 @@ public class MockService {
             QuestionService questionService,
             ScoringService scoringService
     ) {
+        this.idempotencyService = idempotencyService;
         this.attemptRepository = attemptRepository;
         this.paperItemRepository = paperItemRepository;
         this.answerRepository = answerRepository;
@@ -74,19 +84,37 @@ public class MockService {
                 .map(this::bankToDto).toList();
     }
 
+    @Transactional
     public Map<String, Object> getActiveAttempt() {
         String employeeId = SecurityUtils.requirePrincipal().getEmployeeId();
-        return attemptRepository.findByEmployeeIdAndStatus(employeeId, "in_progress")
-                .map(this::attemptToDto)
+        return currentAttempt(employeeId).map(this::detail)
                 .orElse(Collections.emptyMap());
     }
 
-    @Transactional
-    public Map<String, Object> createAttempt(CreateMockAttemptRequest request) {
-        String employeeId = SecurityUtils.requirePrincipal().getEmployeeId();
-        attemptRepository.findByEmployeeIdAndStatus(employeeId, "in_progress").ifPresent(a -> {
-            throw BusinessException.of(ErrorCode.SIM_ATTEMPT_ALREADY_ACTIVE, "已有进行中的模拟", 409);
+    private java.util.Optional<MockAttempt> currentAttempt(String employeeId) {
+        return attemptRepository.findLockedByEmployeeIdAndStatus(employeeId, "in_progress").filter(attempt -> {
+            if (Instant.now().isBefore(attempt.getExpiresAt())) return true;
+            finishAttempt(attempt);
+            return false;
         });
+    }
+
+    @Transactional
+    public Map<String, Object> createAttempt(CreateMockAttemptRequest request, String key) {
+        String employeeId = SecurityUtils.getCurrentEmployeeId();
+        entityManager.find(Employee.class, employeeId, LockModeType.PESSIMISTIC_WRITE);
+        String scope = "mock:create:" + employeeId;
+        String previous = idempotencyService.find(key, scope, String.class).orElse(null);
+        if (previous != null) {
+            MockAttempt original = getAttemptEntity(previous);
+            Map<String, Object> response = detail(original);
+            response.put("attemptId", previous);
+            response.put("paper", getPaper(previous));
+            return response;
+        }
+        if (currentAttempt(employeeId).isPresent()) {
+            throw BusinessException.of(ErrorCode.SIM_ATTEMPT_ALREADY_ACTIVE, "已有进行中的模拟", 409);
+        }
 
         QuestionBank bank = questionService.requireActiveBank(request.questionBankId());
         if (!bank.isMockEnabled()) {
@@ -96,8 +124,11 @@ public class MockService {
         // Draw from candidate ids and hydrate only the drawn versions.
         List<String> candidateIds = new ArrayList<>(
                 questionService.findActiveVersionIdsByBank(request.questionBankId(), null));
+        if (!List.of(10, 20, 50).contains(request.questionCount()) || request.questionCount() > candidateIds.size()) {
+            throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "模拟题量须为 10、20 或 50，当前可用 " + candidateIds.size() + " 题", 422);
+        }
         Collections.shuffle(candidateIds);
-        List<String> drawnIds = candidateIds.subList(0, Math.min(request.questionCount(), candidateIds.size()));
+        List<String> drawnIds = candidateIds.subList(0, request.questionCount());
         Map<String, QuestionVersion> drawn = questionService.requireVersions(new LinkedHashSet<>(drawnIds));
         List<QuestionVersion> selected = drawnIds.stream().map(drawn::get).toList();
 
@@ -125,6 +156,7 @@ public class MockService {
         }
         paperItemRepository.saveAll(paperItems);
 
+        idempotencyService.store(key, scope, attempt.getId());
         Map<String, Object> response = new HashMap<>();
         response.put("attemptId", attempt.getId());
         response.put("status", attempt.getStatus());
@@ -133,17 +165,26 @@ public class MockService {
         return response;
     }
 
+    @Transactional
     public Map<String, Object> getAttempt(String id) {
-        MockAttempt attempt = getAttemptEntity(id);
-        SecurityUtils.requireOwnerOrAdmin(attempt.getEmployeeId());
+        MockAttempt attempt = lockOwnedAttempt(id);
+        if (!Instant.now().isBefore(attempt.getExpiresAt())) finishAttempt(attempt);
+        return detail(attempt);
+    }
+
+    private Map<String, Object> detail(MockAttempt attempt) {
         Map<String, Object> dto = attemptToDto(attempt);
         dto.put("timing", buildTiming(attempt));
+        dto.put("confirmedAnswers", answerRepository.findByMockAttemptId(attempt.getId()).stream()
+                .filter(a -> "saved".equals(a.getSaveStatus()))
+                .map(a -> Map.of("itemId", a.getPaperItemId(), "answer", JsonHelper.toStringList(a.getAnswerJson()),
+                        "confirmedVersion", a.getAnswerVersion(), "saveStatus", a.getSaveStatus())).toList());
         return dto;
     }
 
     public Map<String, Object> getPaper(String id) {
         MockAttempt attempt = getAttemptEntity(id);
-        SecurityUtils.requireOwnerOrAdmin(attempt.getEmployeeId());
+        SecurityUtils.requireOwner(attempt.getEmployeeId());
         return buildPaperFromItems(id, paperItemRepository.findByMockAttemptIdOrderByItemOrderAsc(id));
     }
 
@@ -156,9 +197,11 @@ public class MockService {
 
     @Transactional
     public SaveAnswerResponse saveAnswer(String attemptId, String itemId, SaveAnswerRequest request) {
-        MockAttempt attempt = getAttemptEntity(attemptId);
-        SecurityUtils.requireOwnerOrAdmin(attempt.getEmployeeId());
+        MockAttempt attempt = lockOwnedAttempt(attemptId);
         ensureInProgress(attempt);
+        if (!paperItemRepository.existsByIdAndMockAttemptId(itemId, attemptId)) {
+            throw BusinessException.of(ErrorCode.NOT_FOUND, "试题不存在", 404);
+        }
 
         MockAnswer answer = answerRepository.findByMockAttemptIdAndPaperItemId(attemptId, itemId)
                 .orElseGet(() -> {
@@ -170,6 +213,10 @@ public class MockService {
                     return a;
                 });
 
+        if (request.answerVersion() == answer.getAnswerVersion()
+                && request.answer().equals(JsonHelper.toStringList(answer.getAnswerJson()))) {
+            return new SaveAnswerResponse(itemId, answer.getAnswerVersion(), "saved", answer.getConfirmedAt());
+        }
         if (request.answerVersion() <= answer.getAnswerVersion()) {
             throw BusinessException.of(ErrorCode.ANS_VERSION_CONFLICT, "答案版本冲突", 409);
         }
@@ -184,19 +231,16 @@ public class MockService {
     }
 
     @Transactional
-    public void submit(String attemptId) {
-        MockAttempt attempt = getAttemptEntity(attemptId);
-        SecurityUtils.requireOwnerOrAdmin(attempt.getEmployeeId());
+    public Map<String, Object> submit(String attemptId) {
+        MockAttempt attempt = lockOwnedAttempt(attemptId);
         finishAttempt(attempt);
+        return attemptToDto(attempt);
     }
 
-    /**
-     * System-initiated timeout submission: no authenticated principal on the scheduler thread, and a
-     * dedicated transaction so one failure does not roll back the rest of the batch.
-     */
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void autoSubmitAttempt(String attemptId) {
-        finishAttempt(getAttemptEntity(attemptId));
+        MockAttempt attempt = lockAttempt(attemptId);
+        if (!Instant.now().isBefore(attempt.getExpiresAt())) finishAttempt(attempt);
     }
 
     private void finishAttempt(MockAttempt attempt) {
@@ -209,27 +253,30 @@ public class MockService {
     }
 
     @Transactional
-    public void abandon(String attemptId) {
-        MockAttempt attempt = getAttemptEntity(attemptId);
-        SecurityUtils.requireOwnerOrAdmin(attempt.getEmployeeId());
-        if (!"in_progress".equals(attempt.getStatus())) {
-            throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "模拟考试已结束", 422);
+    public Map<String, Object> abandon(String attemptId) {
+        MockAttempt attempt = lockOwnedAttempt(attemptId);
+        Instant now = Instant.now();
+        if (!now.isBefore(attempt.getExpiresAt())) {
+            finishAttempt(attempt);
+        } else if ("in_progress".equals(attempt.getStatus())) {
+            attempt.setStatus("terminated");
+            attempt.setTerminateReason("abandoned");
+            attempt.setTerminatedAt(now);
         }
-        attempt.setStatus("terminated");
-        attempt.setTerminateReason("abandoned");
-        attempt.setTerminatedAt(Instant.now());
-        attemptRepository.save(attempt);
+        return attemptToDto(attempt);
     }
 
+    @Transactional
     public Map<String, Object> getResult(String attemptId) {
-        MockAttempt attempt = getAttemptEntity(attemptId);
-        SecurityUtils.requireOwnerOrAdmin(attempt.getEmployeeId());
+        MockAttempt attempt = lockOwnedAttempt(attemptId);
+        if (!Instant.now().isBefore(attempt.getExpiresAt())) finishAttempt(attempt);
         Map<String, Object> dto = new HashMap<>();
         dto.put("attemptId", attemptId);
         dto.put("status", attempt.getStatus());
         if ("terminated".equals(attempt.getStatus())) {
             dto.put("abandoned", true);
-            dto.put("items", List.of());
+            dto.put("terminatedAt", attempt.getTerminatedAt());
+            dto.put("items", buildReviewItems(attempt.getId(), false));
             return dto;
         }
         MockResult result = resultRepository.findByMockAttemptId(attemptId)
@@ -237,11 +284,15 @@ public class MockService {
         dto.put("totalScore", result.getTotalScore());
         dto.put("maxScore", result.getMaxScore());
         dto.put("detail", JsonHelper.parse(result.getDetailJson()));
-        dto.put("items", buildReviewItems(attempt.getId()));
+        List<Map<String, Object>> review = buildReviewItems(attempt.getId(), true);
+        dto.put("items", review);
+        dto.put("correctCount", review.stream().filter(item -> Boolean.TRUE.equals(item.get("isCorrect"))).count());
+        dto.put("wrongCount", review.stream().filter(item -> Boolean.FALSE.equals(item.get("isCorrect"))
+                && item.get("userAnswer") instanceof List<?> a && !a.isEmpty()).count());
         return dto;
     }
 
-    private List<Map<String, Object>> buildReviewItems(String attemptId) {
+    private List<Map<String, Object>> buildReviewItems(String attemptId, boolean scored) {
         List<MockPaperItem> items = paperItemRepository.findByMockAttemptIdOrderByItemOrderAsc(attemptId);
         Map<String, QuestionVersion> versions = questionService.requireVersions(items.stream()
                 .map(MockPaperItem::getQuestionVersionId)
@@ -254,7 +305,7 @@ public class MockService {
         for (MockPaperItem item : items) {
             QuestionVersion version = versions.get(item.getQuestionVersionId());
             List<String> userAnswer = answersByItem.getOrDefault(item.getId(), List.of());
-            boolean correct = scoringService.isCorrect(version.getType(), version.getStandardAnswer(), userAnswer);
+            boolean correct = !userAnswer.isEmpty() && scoringService.isCorrect(version.getType(), version.getStandardAnswer(), userAnswer);
             Map<String, Object> row = new HashMap<>();
             row.put("itemId", item.getId());
             row.put("order", item.getItemOrder());
@@ -262,9 +313,13 @@ public class MockService {
             row.put("stem", version.getStem());
             row.put("options", JsonHelper.toMapList(version.getOptionsJson()));
             row.put("userAnswer", userAnswer);
-            row.put("standardAnswer", JsonHelper.toStringList(version.getStandardAnswer()));
-            row.put("explanation", version.getExplanation());
-            row.put("isCorrect", correct);
+            row.put("categoryName", version.getCategoryNameSnapshot());
+            row.put("knowledgePointName", version.getKnowledgePointNameSnapshot());
+            if (scored) {
+                row.put("standardAnswer", JsonHelper.toStringList(version.getStandardAnswer()));
+                row.put("explanation", version.getExplanation());
+                row.put("isCorrect", correct);
+            }
             row.put("score", item.getScore());
             review.add(row);
         }
@@ -303,7 +358,7 @@ public class MockService {
             max = max.add(item.getScore());
             QuestionVersion version = versions.get(item.getQuestionVersionId());
             List<String> userAnswer = answersByItem.getOrDefault(item.getId(), List.of());
-            boolean correct = scoringService.isCorrect(version.getType(), version.getStandardAnswer(), userAnswer);
+            boolean correct = !userAnswer.isEmpty() && scoringService.isCorrect(version.getType(), version.getStandardAnswer(), userAnswer);
             if (correct) {
                 total = total.add(item.getScore());
             }
@@ -323,9 +378,22 @@ public class MockService {
         if (!"in_progress".equals(attempt.getStatus())) {
             throw BusinessException.of(ErrorCode.ANS_ATTEMPT_TERMINATED, "模拟已结束", 409);
         }
-        if (attempt.getExpiresAt().isBefore(Instant.now())) {
+        if (!Instant.now().isBefore(attempt.getExpiresAt())) {
             throw BusinessException.of(ErrorCode.ANS_ATTEMPT_TERMINATED, "模拟已超时", 409);
         }
+    }
+
+    private MockAttempt lockAttempt(String id) {
+        return attemptRepository.findLockedById(id)
+                .orElseThrow(() -> BusinessException.of(ErrorCode.NOT_FOUND, "模拟尝试不存在", 404));
+    }
+
+    private MockAttempt lockOwnedAttempt(String id) {
+        MockAttempt attempt = lockAttempt(id);
+        if (!attempt.getEmployeeId().equals(SecurityUtils.getCurrentEmployeeId())) {
+            throw BusinessException.of(ErrorCode.SEC_FORBIDDEN, "只能操作本人模拟", 403);
+        }
+        return attempt;
     }
 
     private MockAttempt getAttemptEntity(String id) {
@@ -343,7 +411,8 @@ public class MockService {
     }
 
     private Map<String, Object> bankToDto(QuestionBank bank) {
-        return Map.of("id", bank.getId(), "name", bank.getName());
+        return Map.of("id", bank.getId(), "name", bank.getName(),
+                "availableCount", questionService.findActiveVersionIdsByBank(bank.getId(), null).size());
     }
 
     private Map<String, Object> attemptToDto(MockAttempt attempt) {

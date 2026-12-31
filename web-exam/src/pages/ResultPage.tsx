@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { apiFetch } from '../api/client'
 import { formatEnterpriseTime } from '../formatTime'
@@ -11,22 +11,31 @@ interface ResultVisibility {
   showScore?: boolean
   showCorrectCount?: boolean
   showWrongCount?: boolean
+  showAnswers?: boolean
   showExplanation?: boolean
   revealTiming?: string
 }
 
 interface ResultItem {
   itemId: string
-  isCorrect: boolean
-  userAnswer: string[]
-  standardAnswer: string[]
-  explanation: string
+  stem?: string
+  isCorrect?: boolean
+  userAnswer?: string[]
+  standardAnswer?: string[]
+  explanation?: string
 }
 
 interface AttemptResult {
   attemptId: string
   examId?: string
-  remainingAttempts?: number
+  remainingAttempts: number
+  canStartNewAttempt: boolean
+  lifecycle: string
+  attemptStatus: string
+  activeAttemptId?: string
+  runStatus?: string
+  voided?: boolean
+  employeeVisibleReason?: string
   resultState?: 'available' | 'closing' | 'locked' | 'cancelled'
   resultLocked?: boolean
   submitted?: boolean
@@ -49,29 +58,31 @@ export default function ResultPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
-  const load = useCallback(async () => {
-    if (!attemptId) return
-    setLoading(true)
-    setError('')
-    try {
-      const { data } = await apiFetch<AttemptResult>(
-        `/attempts/${attemptId}/result`,
-      )
-      setResult(data)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '加载失败')
-    } finally {
-      setLoading(false)
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    async function load() {
+      try {
+        const { data } = await apiFetch<AttemptResult>(`/attempts/${attemptId}/result`, { signal })
+        if (!signal.aborted) setResult(data)
+      } catch (err) {
+        if (!signal.aborted) setError(err instanceof Error ? err.message : '加载失败')
+      } finally {
+        if (!signal.aborted) setLoading(false)
+      }
     }
+    void load()
+    return () => controller.abort()
   }, [attemptId])
 
-  useEffect(() => {
-    load()
-  }, [load])
-
   const visibility = result?.visibility
-  const summaryVisible = visibility?.summaryVisible ?? false
-  const resultState = result?.resultState ?? 'available'
+  const summaryVisible = result?.attemptStatus === 'completed' && visibility?.summaryVisible
+  const resultState = result?.lifecycle === 'cancelled' ? 'cancelled' : result?.resultLocked ? 'locked' : result?.resultState
+  const voided = result?.voided || result?.attemptStatus === 'voided'
+  const available = resultState === 'available' && result?.lifecycle !== 'cancelled'
+  const canReview = available && !voided && result?.lifecycle === 'ended' && result.canStartNewAttempt === false
+    && visibility?.perItemReviewAllowed && (visibility.showAnswers || visibility.showExplanation)
+  const canRetake = available && !result?.activeAttemptId && result?.canStartNewAttempt && result.remainingAttempts > 0
 
   return (
     <div className="page">
@@ -113,7 +124,14 @@ export default function ResultPage() {
         </section>
       )}
 
-      {result && resultState === 'available' && !summaryVisible && (
+      {result && available && voided && (
+        <section className="card result-card" role="status">
+          <h2>本次作答已作废</h2>
+          {result.employeeVisibleReason && <p>{result.employeeVisibleReason}</p>}
+        </section>
+      )}
+
+      {result && available && !voided && !summaryVisible && (
         <section className="card result-card">
           <p className="stub-text">成绩尚未公开，请稍后再查看。</p>
           {result.submitted && (
@@ -122,20 +140,16 @@ export default function ResultPage() {
         </section>
       )}
 
-      {result && resultState === 'available' && summaryVisible && (
+      {result && available && !voided && summaryVisible && (
         <section className="card result-card">
           <dl className="detail-list">
-            {visibility?.showScore !== false && result.totalScore != null && (
-            <div className="detail-row">
-              <dt>总分</dt>
-              <dd>
-                {result.maxScore != null
-                  ? `${result.totalScore} / ${result.maxScore}`
-                  : result.totalScore}
-              </dd>
-            </div>
+            {visibility?.showScore && result.totalScore != null && (
+              <div className="detail-row">
+                <dt>本次得分</dt>
+                <dd>{result.maxScore != null ? `${result.totalScore} / ${result.maxScore}` : result.totalScore}</dd>
+              </div>
             )}
-            {visibility?.passingScoreVisible && result.passingScore != null && (
+            {visibility?.passConclusionVisible && visibility.passingScoreVisible && result.passingScore != null && (
               <div className="detail-row">
                 <dt>及格分</dt>
                 <dd>{result.passingScore}</dd>
@@ -163,7 +177,7 @@ export default function ResultPage() {
             )}
           </dl>
 
-          {visibility?.perItemReviewAllowed && result.items && result.items.length > 0 && (
+          {canReview && result.items && result.items.length > 0 && (
             <div className="review-section">
               <h2>逐题回顾</h2>
               <ul className="review-list">
@@ -171,17 +185,20 @@ export default function ResultPage() {
                   <li key={item.itemId} className="review-item">
                     <div className="review-item-header">
                       <span>第 {index + 1} 题</span>
-                      <span className={item.isCorrect ? 'result-pass' : 'result-fail'}>
-                        {item.isCorrect ? '正确' : '错误'}
-                      </span>
+                      {visibility?.showAnswers && item.isCorrect != null && (
+                        <span className={item.isCorrect ? 'result-pass' : 'result-fail'}>
+                          {item.isCorrect ? '正确' : '错误'}
+                        </span>
+                      )}
                     </div>
-                    <p className="review-answer">
-                      你的答案：{item.userAnswer.length > 0 ? item.userAnswer.join(', ') : '未作答'}
-                    </p>
-                    <p className="review-answer">
-                      标准答案：{item.standardAnswer.join(', ')}
-                    </p>
-                    {visibility?.showExplanation !== false && item.explanation && (
+                    {item.stem && <p>{item.stem}</p>}
+                    {visibility?.showAnswers && item.userAnswer && (
+                      <p className="review-answer">你的答案：{item.userAnswer.join(', ') || '未作答'}</p>
+                    )}
+                    {visibility?.showAnswers && item.standardAnswer && (
+                      <p className="review-answer">标准答案：{item.standardAnswer.join(', ')}</p>
+                    )}
+                    {visibility?.showExplanation && item.explanation && (
                       <p className="review-explanation">解析：{item.explanation}</p>
                     )}
                   </li>
@@ -192,18 +209,15 @@ export default function ResultPage() {
         </section>
       )}
 
+      {result?.activeAttemptId && available && (
+        <p><Link to={`/exams/${result.examId}`}>查看进行中的作答</Link></p>
+      )}
+      {result && available && !result.activeAttemptId && result.runStatus !== 'paused' && (
+        <p>{canRetake ? `剩余 ${result.remainingAttempts} 次考试机会` : '本场已无后续参加机会。'}</p>
+      )}
       <p>
         <Link to="/tasks">返回任务列表</Link>
-        {result
-          && result.examId
-          && (result.remainingAttempts ?? 0) > 0
-          && resultState !== 'cancelled'
-          && (
-            <>
-              {' · '}
-              <Link to={`/exams/${result.examId}`}>再次考试</Link>
-            </>
-          )}
+        {result?.examId && canRetake && <> · <Link to={`/exams/${result.examId}`}>再次考试</Link></>}
       </p>
     </div>
   )

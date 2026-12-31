@@ -28,8 +28,8 @@ class QuestionImportDeduperTest {
         List<Map<String, Object>> valid = (List<Map<String, Object>>) preview.get("validRows");
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> errors = (List<Map<String, Object>>) preview.get("errorRows");
-        assertThat(valid).hasSize(1);
-        assertThat(errors).extracting(e -> e.get("errorType")).containsExactly("duplicate", "conflict");
+        assertThat(valid).isEmpty();
+        assertThat(errors).extracting(e -> e.get("errorType")).containsExactly("conflict", "conflict", "conflict");
         assertThat(errors).allSatisfy(error -> assertThat(error.get("field")).isEqualTo("stem"));
     }
 

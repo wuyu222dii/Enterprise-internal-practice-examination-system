@@ -18,7 +18,7 @@ docker compose up -d
 
 # 2. 运行后端
 cd backend
-mvn spring-boot:run
+SPRING_PROFILES_ACTIVE=local mvn spring-boot:run
 ```
 
 API 基址：`http://localhost:8088/api/v1`
@@ -32,7 +32,7 @@ API 基址：`http://localhost:8088/api/v1`
 
 手机号由 Flyway `V10` 仅在 `phone IS NULL` 时写入，不会覆盖管理端已维护的号码。绑定、解绑和短信找回必须与档案号一致。
 
-本地默认 `exam.sms.provider=mock`，验证码固定 **123456**（日志 `SMS mock code=123456`）。生产切真短信见 [docs/07-部署运维](../docs/07-部署运维/)。
+本地默认 `exam.sms.provider=mock`，验证码固定 **123456**，仅在显式 `local` 环境可用。日志不输出验证码。生产切真短信见 [docs/07-部署运维](../docs/07-部署运维/)。
 
 ## 测试
 

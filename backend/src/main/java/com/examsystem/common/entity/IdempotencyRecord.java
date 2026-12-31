@@ -1,7 +1,9 @@
 package com.examsystem.common.entity;
 
 import com.examsystem.common.JsonColumn;
+import com.examsystem.common.protection.ProtectedColumn;
 import jakarta.persistence.Column;
+import jakarta.persistence.Convert;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
@@ -22,6 +24,7 @@ public class IdempotencyRecord {
     @Column(nullable = false, length = 200)
     private String scope;
 
+    @Convert(converter = ProtectedColumn.Idempotency.class)
     @JsonColumn
     @Column(name = "response_json", nullable = false)
     private String responseJson;

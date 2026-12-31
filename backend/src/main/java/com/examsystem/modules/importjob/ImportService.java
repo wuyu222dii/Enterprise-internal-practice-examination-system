@@ -4,6 +4,7 @@ import com.examsystem.common.BusinessException;
 import com.examsystem.common.ErrorCode;
 import com.examsystem.common.ExcelCellHelper;
 import com.examsystem.common.IdGenerator;
+import com.examsystem.common.IdempotencyService;
 import com.examsystem.common.JsonHelper;
 import com.examsystem.common.PageDto;
 import com.examsystem.common.storage.FileStore;
@@ -13,9 +14,9 @@ import com.examsystem.modules.importjob.repository.ImportTaskRepository;
 import com.examsystem.modules.question.QuestionService;
 import com.examsystem.modules.question.dto.CreateQuestionRequest;
 import com.examsystem.modules.question.dto.QuestionVersionInput;
-import com.examsystem.modules.question.entity.QuestionVersion;
 import com.examsystem.security.SecurityUtils;
-import org.apache.poi.ss.usermodel.CellStyle;
+import org.apache.poi.ss.usermodel.DataValidation;
+import org.springframework.beans.factory.annotation.Value;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.ss.usermodel.Workbook;
@@ -35,7 +36,7 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
-import java.util.Collections;
+import java.util.Locale;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -48,22 +49,13 @@ import java.util.UUID;
 public class ImportService {
 
     private static final long MAX_FILE_SIZE = 10L * 1024 * 1024;
-    private static final String[] TEMPLATE_HEADERS = {
-            "一级科目", "二级科目", "三级科目", "题型", "难易度", "题目内容", "正确答案", "答案选项数量", "试题类型"
-    };
     private static final String[] TEMPLATE_HINTS = {
-            "必填，一级目录。",
-            "二级目录。没有可以为空,不能跨级录入",
-            "三级目录。没有可以为空,不能跨级录入",
-            "必填，只能填写“判断、单选、多选、解答题”其中之一，不能有空格",
-            "必填，只能填写“易、中、难”或“简单、一般、困难”",
-            "必填。单选/多选把题干和选项写在同一格，题干与选项、选项之间必须换行（Alt+Enter）；判断题只写题干；解答题只写题干，正确答案写参考答案",
-            "必填。单选填 A；多选填 AC 或 A,C；判断填 对/错 或 正确/错误；解答题填参考答案",
-            "选填，选项个数，用于校验",
-            "选填，初培、复审，可同时填写“初培、复审”"
+            "必填，同一题库下名称唯一", "选填，必须属于本行分类", "单选、多选、判断或解答题",
+            "必填，纯文本，可换行", "单选和多选必填", "单选和多选必填",
+            "选填，选项须连续", "选填，选项须连续", "单选 A，多选 A,C，判断 正确或错误，解答题填参考答案",
+            "选填，纯文本，可换行", "简单、中等或困难，留空默认为中等", "大于 0，最多两位小数，留空默认为 1"
     };
 
-    private static final int CONFIRM_TTL_DAYS = 30;
     private static final Set<String> CANCELLABLE = Set.of("preview_ready", "needs_revalidation");
     private static final Set<String> REVALIDATABLE = Set.of("preview_ready", "needs_revalidation", "expired");
 
@@ -71,51 +63,51 @@ public class ImportService {
     private final QuestionService questionService;
     private final AuditService auditService;
     private final FileStore fileStore;
+    private final IdempotencyService idempotency;
+    private final int confirmDays;
+
+    // A stale preview is a committed state transition. All errors during writes must roll back.
+    private static final class StalePreview extends BusinessException {
+        private StalePreview(String message) {
+            super(ErrorCode.IMP_PREVIEW_STALE, message, 409);
+        }
+    }
 
     public ImportService(
             ImportTaskRepository importTaskRepository,
             QuestionService questionService,
             AuditService auditService,
-            FileStore fileStore
+            FileStore fileStore,
+            IdempotencyService idempotency,
+            @Value("${exam.retention.import-confirm-days:30}") int confirmDays
     ) {
         this.importTaskRepository = importTaskRepository;
         this.questionService = questionService;
         this.auditService = auditService;
         this.fileStore = fileStore;
+        this.idempotency = idempotency;
+        this.confirmDays = confirmDays;
     }
 
     public byte[] downloadTemplate(String questionBankId) {
         SecurityUtils.requireAdmin();
         questionService.requireActiveBank(questionBankId);
         try (Workbook workbook = new XSSFWorkbook(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-            Sheet sheet = workbook.createSheet("题库模板说明");
-            CellStyle wrap = workbook.createCellStyle();
-            wrap.setWrapText(true);
+            Sheet sheet = workbook.createSheet("题目");
             Row header = sheet.createRow(0);
-            Row hints = sheet.createRow(1);
-            for (int i = 0; i < TEMPLATE_HEADERS.length; i++) {
-                header.createCell(i).setCellValue(TEMPLATE_HEADERS[i]);
-                hints.createCell(i).setCellValue(TEMPLATE_HINTS[i]);
-                hints.getCell(i).setCellStyle(wrap);
-            }
-            writeTemplateExample(sheet, 2, "企业主要负责人", "一般行业", "", "单选", "易",
-                    "为了加强安全生产工作，防止和减少生产安全事故，保障人民群众生命和财产安全，促进经济社会持续健康发展，以上描述了（）的立法目的。\nA．《安全生产法》\nB．《矿山安全法》\nC．《道路交通安全法》\nD．《消防法》",
-                    "A", "4", "初培、复审");
-            writeTemplateExample(sheet, 3, "企业主要负责人", "一般行业", "", "多选", "中",
-                    "生产经营单位必须执行依法制定的保障安全生产的（）标准。\nA．国家\nB．地方\nC．行业\nD．合同约定",
-                    "AC", "4", "初培");
-            writeTemplateExample(sheet, 4, "企业主要负责人", "一般行业", "", "判断", "易",
-                    "生产经营单位必须依法参加工伤保险，为从业人员缴纳保险费。",
-                    "对", "2", "初培、复审");
-            writeTemplateExample(sheet, 5, "企业主要负责人", "一般行业", "", "解答题", "中",
-                    "简述生产经营单位主要负责人的安全生产职责。",
-                    "建立健全本单位安全生产责任制。",
-                    "", "初培");
-            sheet.setColumnWidth(5, 80 * 256);
-            for (int i = 0; i < TEMPLATE_HEADERS.length; i++) {
-                if (i != 5) {
-                    sheet.setColumnWidth(i, 16 * 256);
-                }
+            sheet.createFreezePane(0, 1);
+            var helper = sheet.getDataValidationHelper();
+            for (int i = 0; i < QuestionImportParser.STANDARD_HEADERS.size(); i++) {
+                header.createCell(i).setCellValue(QuestionImportParser.STANDARD_HEADERS.get(i));
+                sheet.setColumnWidth(i, (i == 3 || i == 9 ? 48 : 19) * 256);
+                var cells = new org.apache.poi.ss.util.CellRangeAddressList(1, QuestionImportParser.MAX_ROWS, i, i);
+                var constraint = i == 2 ? helper.createExplicitListConstraint(new String[]{"单选", "多选", "判断", "解答题"})
+                        : i == 10 ? helper.createExplicitListConstraint(new String[]{"简单", "中等", "困难"})
+                        : helper.createCustomConstraint("TRUE");
+                DataValidation rule = helper.createValidation(constraint, cells);
+                rule.createPromptBox(QuestionImportParser.STANDARD_HEADERS.get(i), TEMPLATE_HINTS[i]);
+                rule.setShowPromptBox(true);
+                sheet.addValidationData(rule);
             }
             workbook.write(out);
             return out.toByteArray();
@@ -147,6 +139,10 @@ public class ImportService {
     public Map<String, Object> createTask(MultipartFile file, String questionBankId) {
         SecurityUtils.requireAdmin();
         questionService.requireActiveBank(questionBankId);
+        String name = file.getOriginalFilename();
+        if (name == null || !name.toLowerCase(Locale.ROOT).endsWith(".xlsx") || file.isEmpty()) {
+            throw BusinessException.of(ErrorCode.IMP_FILE_INVALID, "请选择非空的 .xlsx 文件", 422);
+        }
         if (file.getSize() > MAX_FILE_SIZE) {
             throw BusinessException.of(ErrorCode.IMP_FILE_TOO_LARGE, "文件超过 10MB 限制", 422);
         }
@@ -163,15 +159,20 @@ public class ImportService {
         task.setQuestionBankId(questionBankId);
         task.setStatus("preview_ready");
         String storedKey = "imports/" + task.getId() + ".xlsx";
-        fileStore.write(storedKey, out -> out.write(bytes));
         task.setFileKey(storedKey);
         task.setConfirmToken(UUID.randomUUID().toString().replace("-", ""));
         applyPreview(task, parseResult);
         task.setCreatedBy(SecurityUtils.requirePrincipal().getEmployeeId());
-        importTaskRepository.save(task);
+        fileStore.write(storedKey, out -> out.write(bytes));
+        task.setCreatedAt(Instant.now().truncatedTo(ChronoUnit.MICROS));
+        task.setLastActivityAt(task.getCreatedAt());
+        task = importTaskRepository.saveAndFlush(task);
+        logTask("import.upload", task);
+        logTask("import.validate", task);
         return toDto(task);
     }
 
+    @Transactional
     public Map<String, Object> getTask(String id) {
         SecurityUtils.requireAdmin();
         ImportTask task = getTaskEntity(id);
@@ -179,6 +180,7 @@ public class ImportService {
         return toDto(task);
     }
 
+    @Transactional
     public Map<String, Object> getPreview(String id) {
         SecurityUtils.requireAdmin();
         ImportTask task = getTaskEntity(id);
@@ -190,26 +192,27 @@ public class ImportService {
         preview.put("importableCount", task.getImportableCount());
         preview.put("errorCount", task.getErrorCount());
         preview.put("totalCount", task.getImportableCount() + task.getErrorCount());
-        if (!preview.containsKey("previewExpiresAt")) {
-            preview.put("previewExpiresAt", Instant.now().plus(1, ChronoUnit.HOURS));
-        }
-        preview.put("pendingHierarchy", buildPendingHierarchy(task));
+        preview.put("lastActivityAt", task.getLastActivityAt());
+        preview.put("previewExpiresAt", task.getLastActivityAt().plus(confirmDays, ChronoUnit.DAYS));
+        preview.putIfAbsent("pendingHierarchy", Map.of());
         return preview;
     }
 
-    @Transactional
-    public void confirm(String id, String confirmToken) {
-        confirm(id, confirmToken, Collections.emptyMap());
-    }
-
-    @Transactional(noRollbackFor = BusinessException.class)
-    public void confirm(String id, String confirmToken, Map<String, Object> hierarchyConfirm) {
+    @Transactional(noRollbackFor = StalePreview.class)
+    public Map<String, Object> confirm(String id, String confirmToken, Map<String, Object> hierarchyConfirm,
+                                       String idempotencyKey) {
         SecurityUtils.requireAdmin();
-        ImportTask task = importTaskRepository.findByIdForUpdate(id)
-                .orElseThrow(() -> BusinessException.of(ErrorCode.NOT_FOUND, "导题任务不存在", 404));
+        ImportTask task = getTaskEntity(id);
+        String scope = "import:confirm:" + id;
+        if ("completed".equals(task.getStatus())) {
+            boolean retry = idempotencyKey != null && !idempotencyKey.isBlank()
+                    && idempotency.find(idempotencyKey, scope, Object.class).isPresent();
+            logTask("import.confirm.repeat", task);
+            if (retry) return result(task);
+        }
         expireIfStale(task);
         if ("expired".equals(task.getStatus())) {
-            throw BusinessException.of(ErrorCode.IMP_PREVIEW_STALE, "任务已过期，不可确认", 409);
+            throw new StalePreview("任务已过期，不可确认");
         }
         if (!"preview_ready".equals(task.getStatus())) {
             throw BusinessException.of(ErrorCode.IMP_TASK_NOT_CONFIRMED, "任务状态不允许确认", 409);
@@ -217,32 +220,23 @@ public class ImportService {
         if (task.getConfirmToken() == null || !confirmToken.equals(task.getConfirmToken())) {
             throw BusinessException.of(ErrorCode.IMP_PREVIEW_STALE, "确认令牌无效或已过期", 409);
         }
-        questionService.requireActiveBank(task.getQuestionBankId());
-
+        boolean active = "active".equals(questionService.lockBank(task.getQuestionBankId()).getStatus());
         Map<String, Object> originalPreview = JsonHelper.toMap(task.getPreviewJson());
-        @SuppressWarnings("unchecked")
-        List<Map<String, Object>> originalValid = (List<Map<String, Object>>) originalPreview.getOrDefault("validRows", List.of());
-        List<String> originalIds = QuestionImportDeduper.rowIdentities(originalValid);
-
-        Map<String, Object> working = JsonHelper.toMap(JsonHelper.toJson(originalPreview));
-        List<QuestionVersion> bankVersions = questionService.findActiveVersionsByBank(task.getQuestionBankId());
-        QuestionImportDeduper.apply(working, bankVersions);
-        @SuppressWarnings("unchecked")
-        List<Map<String, Object>> recheckedValid = (List<Map<String, Object>>) working.getOrDefault("validRows", List.of());
-        @SuppressWarnings("unchecked")
-        List<Map<String, Object>> recheckedErrors = (List<Map<String, Object>>) working.getOrDefault("errorRows", List.of());
-        if (!originalIds.equals(QuestionImportDeduper.rowIdentities(recheckedValid))) {
-            working.put("totalCount", recheckedValid.size() + recheckedErrors.size());
-            task.setPreviewJson(JsonHelper.toJson(working));
-            task.setImportableCount(recheckedValid.size());
-            task.setErrorCount(recheckedErrors.size());
+        List<Map<String, Object>> originalValid = rows(originalPreview, "validRows");
+        Map<String, Object> working = preparePreview(task.getQuestionBankId(), readFile(task));
+        Map<String, Object> pending = hierarchy(working);
+        if (!active || !originalPreview.containsKey("pendingHierarchy")
+                || !QuestionImportDeduper.rowIdentities(originalValid).equals(
+                        QuestionImportDeduper.rowIdentities(rows(working, "validRows")))
+                || !pending.equals(hierarchy(originalPreview))
+                || !rows(originalPreview, "errorRows").equals(rows(working, "errorRows"))) {
             task.setStatus("needs_revalidation");
             task.setConfirmToken(null);
-            importTaskRepository.save(task);
-            throw BusinessException.of(ErrorCode.IMP_PREVIEW_STALE, "题库或预览依据已变化，请重新校验", 409);
+            task.setLastActivityAt(Instant.now());
+            logTask("import.confirm.stale", task);
+            throw new StalePreview("题库、分类或知识点已变化，请重新校验");
         }
-
-        Map<String, Object> pending = buildPendingHierarchy(task);
+        if (originalValid.isEmpty()) throw BusinessException.of(ErrorCode.IMP_TASK_NOT_CONFIRMED, "没有可导入行", 409);
         if (hasPendingHierarchy(pending) && !isHierarchyConfirmed(hierarchyConfirm)) {
             throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "存在未知分类或知识点，请确认后再导入", 422);
         }
@@ -286,29 +280,35 @@ public class ImportService {
             );
             requests.add(new CreateQuestionRequest(categoryId, knowledgePointId, version));
         }
-        questionService.createQuestions(task.getQuestionBankId(), requests);
+        int imported = questionService.createQuestions(task.getQuestionBankId(), requests);
+        if (imported != task.getImportableCount()) throw new IllegalStateException("导入数量与预览不一致");
         task.setStatus("completed");
+        task.setCompletedAt(Instant.now().truncatedTo(ChronoUnit.MICROS));
+        task.setLastActivityAt(task.getCompletedAt());
         task.setConfirmToken(null);
         importTaskRepository.save(task);
-        auditService.log(
-                "import.confirm",
-                "ImportTask",
-                id,
-                Map.of("status", "preview_ready"),
-                Map.of("status", "completed", "importedCount", originalValid.size()),
-                null
-        );
+        logTask("import.confirm", task);
+        Map<String, Object> result = result(task);
+        if (idempotencyKey != null && !idempotencyKey.isBlank()) idempotency.store(idempotencyKey, scope, result);
+        return result;
     }
 
-    @Transactional
+    private static Map<String, Object> result(ImportTask task) {
+        return Map.of("taskId", task.getId(), "status", task.getStatus(), "importedCount", task.getImportableCount(),
+                "completedAt", task.getCompletedAt());
+    }
+
+    @Transactional(noRollbackFor = StalePreview.class)
     public void cancel(String id) {
         SecurityUtils.requireAdmin();
         ImportTask task = getTaskEntity(id);
         expireIfStale(task);
+        if ("expired".equals(task.getStatus())) throw new StalePreview("任务已过期，不可取消");
         if (!CANCELLABLE.contains(task.getStatus())) {
             throw BusinessException.of(ErrorCode.IMP_TASK_NOT_CONFIRMED, "当前状态不可取消", 409);
         }
         task.setStatus("cancelled");
+        logTask("import.cancel", task);
         task.setConfirmToken(null);
         importTaskRepository.save(task);
     }
@@ -321,27 +321,35 @@ public class ImportService {
         if (!REVALIDATABLE.contains(task.getStatus())) {
             throw BusinessException.of(ErrorCode.IMP_TASK_NOT_CONFIRMED, "当前状态不可重新校验", 409);
         }
+        QuestionImportParser.ParseResult parseResult = readFile(task);
+        questionService.requireActiveBank(task.getQuestionBankId());
+        applyPreview(task, parseResult);
+        task.setLastActivityAt(Instant.now());
+        task.setStatus("preview_ready");
+        task.setConfirmToken(UUID.randomUUID().toString().replace("-", ""));
+        importTaskRepository.save(task);
+        logTask("import.validate", task);
+    }
+
+    private QuestionImportParser.ParseResult readFile(ImportTask task) {
         if (task.getFileKey() == null || task.getFileKey().isBlank()) {
             throw BusinessException.of(ErrorCode.IMP_FILE_INVALID, "导入文件已清理，无法重新校验", 422);
         }
         Resource resource = fileStore.read(task.getFileKey())
                 .orElseThrow(() -> BusinessException.of(ErrorCode.IMP_FILE_INVALID, "导入文件不存在，无法重新校验", 422));
-        QuestionImportParser.ParseResult parseResult;
         try (InputStream inputStream = resource.getInputStream()) {
-            parseResult = QuestionImportParser.parse(inputStream);
+            return QuestionImportParser.parse(inputStream);
         } catch (IOException e) {
             throw BusinessException.of(ErrorCode.IMP_FILE_INVALID, "无法读取导入文件", 422);
         }
-        questionService.requireActiveBank(task.getQuestionBankId());
-        applyPreview(task, parseResult);
-        task.setStatus("preview_ready");
-        task.setConfirmToken(UUID.randomUUID().toString().replace("-", ""));
-        importTaskRepository.save(task);
     }
 
+    @Transactional
     public byte[] downloadErrors(String id) {
         SecurityUtils.requireAdmin();
         ImportTask task = getTaskEntity(id);
+        expireIfStale(task);
+        if (task.getFileKey() == null) throw BusinessException.of(ErrorCode.NOT_FOUND, "导入文件和错误报告已清理", 404);
         Map<String, Object> preview = JsonHelper.toMap(task.getPreviewJson());
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> errorRows = (List<Map<String, Object>>) preview.getOrDefault("errorRows", List.of());
@@ -365,56 +373,49 @@ public class ImportService {
                 row.createCell(5).setCellValue(ExcelCellHelper.sanitize(stringOrEmpty(error.get("message"))));
             }
             workbook.write(out);
+            task.setLastActivityAt(Instant.now());
+            logTask("import.errors.download", task);
             return out.toByteArray();
         } catch (IOException e) {
             throw new IllegalStateException("Failed to generate error report", e);
         }
     }
 
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> rows(Map<String, Object> preview, String key) {
+        return (List<Map<String, Object>>) preview.getOrDefault(key, List.of());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> hierarchy(Map<String, Object> preview) {
+        return (Map<String, Object>) preview.getOrDefault("pendingHierarchy", Map.of());
+    }
+
+    private Map<String, Object> preparePreview(String bankId, QuestionImportParser.ParseResult parseResult) {
+        Map<String, Object> preview = parseResult.preview();
+        QuestionImportDeduper.apply(preview, questionService.latestForImport(bankId));
+        var valid = rows(preview, "validRows");
+        preview.put("totalCount", valid.size() + rows(preview, "errorRows").size());
+        preview.put("pendingHierarchy", buildPendingHierarchy(bankId, valid));
+        return preview;
+    }
+
     private void applyPreview(ImportTask task, QuestionImportParser.ParseResult parseResult) {
-        Map<String, Object> preview = new LinkedHashMap<>(parseResult.preview());
-        QuestionImportDeduper.apply(preview, questionService.findActiveVersionsByBank(task.getQuestionBankId()));
-        @SuppressWarnings("unchecked")
-        List<Map<String, Object>> validRows = (List<Map<String, Object>>) preview.getOrDefault("validRows", List.of());
-        @SuppressWarnings("unchecked")
-        List<Map<String, Object>> errorRows = (List<Map<String, Object>>) preview.getOrDefault("errorRows", List.of());
-        preview.put("totalCount", validRows.size() + errorRows.size());
-        preview.put("previewExpiresAt", Instant.now().plus(1, ChronoUnit.HOURS));
-        task.setImportableCount(validRows.size());
-        task.setErrorCount(errorRows.size());
+        Map<String, Object> preview = preparePreview(task.getQuestionBankId(), parseResult);
+        task.setTemplateVersion(String.valueOf(preview.get("templateVersion")));
+        task.setImportableCount(rows(preview, "validRows").size());
+        task.setErrorCount(rows(preview, "errorRows").size());
         task.setPreviewJson(JsonHelper.toJson(preview));
     }
 
-    private void writeTemplateExample(
-            Sheet sheet,
-            int rowIndex,
-            String level1,
-            String level2,
-            String level3,
-            String type,
-            String difficulty,
-            String content,
-            String answer,
-            String optionCount,
-            String examKind
-    ) {
-        Row row = sheet.createRow(rowIndex);
-        row.createCell(0).setCellValue(level1);
-        row.createCell(1).setCellValue(level2);
-        row.createCell(2).setCellValue(level3);
-        row.createCell(3).setCellValue(type);
-        row.createCell(4).setCellValue(difficulty);
-        row.createCell(5).setCellValue(content);
-        row.createCell(6).setCellValue(answer);
-        row.createCell(7).setCellValue(optionCount);
-        row.createCell(8).setCellValue(examKind);
-        row.setHeightInPoints(72);
+    private void logTask(String event, ImportTask task) {
+        auditService.log(event, "ImportTask", task.getId(), null, toDto(task), null);
     }
 
     private void expireIfStale(ImportTask task) {
-        if (task.getCreatedAt() != null
+        if (task.getLastActivityAt() != null
                 && CANCELLABLE.contains(task.getStatus())
-                && task.getCreatedAt().isBefore(Instant.now().minus(CONFIRM_TTL_DAYS, ChronoUnit.DAYS))) {
+                && !task.getLastActivityAt().isAfter(Instant.now().minus(confirmDays, ChronoUnit.DAYS))) {
             task.setStatus("expired");
             task.setConfirmToken(null);
             importTaskRepository.save(task);
@@ -422,7 +423,7 @@ public class ImportService {
     }
 
     private ImportTask getTaskEntity(String id) {
-        return importTaskRepository.findById(id)
+        return importTaskRepository.findByIdForUpdate(id)
                 .orElseThrow(() -> BusinessException.of(ErrorCode.NOT_FOUND, "导题任务不存在", 404));
     }
 
@@ -435,27 +436,32 @@ public class ImportService {
         dto.put("errorCount", task.getErrorCount());
         dto.put("totalCount", task.getImportableCount() + task.getErrorCount());
         dto.put("createdAt", task.getCreatedAt());
-        dto.put("confirmAllowed", "preview_ready".equals(task.getStatus()) && task.getConfirmToken() != null);
+        dto.put("createdBy", task.getCreatedBy());
+        dto.put("lastActivityAt", task.getLastActivityAt());
+        dto.put("templateVersion", task.getTemplateVersion());
+        dto.put("importedCount", "completed".equals(task.getStatus()) ? task.getImportableCount() : 0);
+        dto.put("completedAt", task.getCompletedAt());
+        dto.put("fileAvailable", task.getFileKey() != null);
+        dto.put("confirmAllowed", "preview_ready".equals(task.getStatus())
+                && task.getImportableCount() > 0 && task.getConfirmToken() != null);
         return dto;
     }
 
-    private Map<String, Object> buildPendingHierarchy(ImportTask task) {
-        Map<String, Object> preview = JsonHelper.toMap(task.getPreviewJson());
-        @SuppressWarnings("unchecked")
-        List<Map<String, Object>> validRows = (List<Map<String, Object>>) preview.getOrDefault("validRows", List.of());
+    private Map<String, Object> buildPendingHierarchy(String bankId, List<Map<String, Object>> validRows) {
+        Set<String> seenCategories = new LinkedHashSet<>();
         Set<String> categories = new LinkedHashSet<>();
         List<Map<String, String>> knowledgePoints = new ArrayList<>();
         Set<String> seenKp = new LinkedHashSet<>();
         for (Map<String, Object> row : validRows) {
             String categoryName = blankToNull(row.get("categoryName"));
-            if (categoryName != null && !questionService.categoryExists(task.getQuestionBankId(), categoryName)) {
+            if (categoryName != null && seenCategories.add(categoryName) && !questionService.categoryExists(bankId, categoryName)) {
                 categories.add(categoryName);
             }
             String knowledgePointName = blankToNull(row.get("knowledgePointName"));
             if (categoryName != null && knowledgePointName != null) {
                 String key = categoryName + "\n" + knowledgePointName;
                 if (seenKp.add(key) && !questionService.knowledgePointExists(
-                        task.getQuestionBankId(), categoryName, knowledgePointName)) {
+                        bankId, categoryName, knowledgePointName)) {
                     Map<String, String> item = new LinkedHashMap<>();
                     item.put("category", categoryName);
                     item.put("name", knowledgePointName);
@@ -495,7 +501,7 @@ public class ImportService {
         if (Boolean.TRUE.equals(confirmed) || "true".equalsIgnoreCase(String.valueOf(confirmed))) {
             return true;
         }
-        return confirm.containsKey("categoryName");
+        return false;
     }
 
     private static String blankToNull(Object value) {

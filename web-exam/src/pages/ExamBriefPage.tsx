@@ -1,79 +1,59 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { ApiError, apiFetch, newIdempotencyKey } from '../api/client'
 import { examCompatibility } from '../browserSupport'
-import { startFailureCopy } from '../examLabels'
+import { startFailureCopy, type ExamTask } from '../examLabels'
 import { FiveDomainStatus } from '../FiveDomainStatus'
 import { formatEnterpriseTime } from '../formatTime'
-
-type ExamDetail = Record<string, unknown>
-
-interface ActiveAttempt {
-  attemptId: string
-  attemptStatus?: string
-}
 
 export default function ExamBriefPage() {
   const { examId } = useParams<{ examId: string }>()
   const navigate = useNavigate()
-  const [exam, setExam] = useState<ExamDetail | null>(null)
-  const [activeAttempt, setActiveAttempt] = useState<ActiveAttempt | null>(null)
+  const [exam, setExam] = useState<ExamTask | null>(null)
+  const [startKey] = useState(newIdempotencyKey)
   const [loading, setLoading] = useState(true)
   const [starting, setStarting] = useState(false)
   const [confirmStart, setConfirmStart] = useState(false)
   const [error, setError] = useState('')
   const [gate, setGate] = useState<{ title: string; body: string } | null>(null)
 
-  const load = useCallback(async () => {
-    if (!examId) return
-    setLoading(true)
-    setError('')
-    setGate(null)
-    try {
-      const [examRes, activeRes] = await Promise.all([
-        apiFetch<ExamDetail>(`/exams/${examId}`),
-        apiFetch<Record<string, unknown>>(`/exams/${examId}/active-attempt`),
-      ])
-      setExam(examRes.data)
-
-      const attemptId = activeRes.data?.attemptId
-      if (attemptId) {
-        setActiveAttempt({
-          attemptId: String(attemptId),
-          attemptStatus: activeRes.data.attemptStatus
-            ? String(activeRes.data.attemptStatus)
-            : undefined,
-        })
-      } else {
-        setActiveAttempt(null)
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    async function load() {
+      try {
+        const { data } = await apiFetch<ExamTask>(`/exams/${examId}`, { signal })
+        if (signal.aborted) return
+        setExam(data)
+        if (data.activeAttemptId && !data.resultLocked && data.lifecycle !== 'cancelled') return
+        const compat = examCompatibility()
+        if (data.lifecycle === 'cancelled') {
+          setGate({ title: '考试已取消', body: data.employeeVisibleReason || '本场无需参加。' })
+        } else if (data.resultLocked) {
+          setGate({ title: '结果锁定', body: '异常处理中，请等待企业通知。' })
+        } else if (data.runStatus === 'paused') {
+          setGate(startFailureCopy('ATT_EXAM_PAUSED'))
+        } else if (data.lifecycle === 'notStarted') {
+          setGate(startFailureCopy('ATT_NOT_STARTED'))
+        } else if (data.lifecycle !== 'openForAttempt') {
+          setGate(startFailureCopy('ATT_WINDOW_CLOSED'))
+        } else if (!data.canStartNewAttempt || data.remainingAttempts <= 0) {
+          setGate(startFailureCopy('ATT_NO_REMAINING_OPPORTUNITY'))
+        } else if (!compat.ok) {
+          setGate({ title: '当前环境不支持新开卷', body: compat.message })
+        }
+      } catch (err) {
+        if (!signal.aborted) setError(err instanceof Error ? err.message : '加载失败')
+      } finally {
+        if (!signal.aborted) setLoading(false)
       }
-
-      const lifecycle = String(examRes.data.lifecycle ?? '')
-      const runStatus = String(examRes.data.runStatus ?? '')
-      const hasActive = Boolean(activeRes.data?.attemptId)
-      const compat = examCompatibility()
-      if (runStatus === 'paused') {
-        setGate(startFailureCopy('ATT_EXAM_PAUSED'))
-      } else if (lifecycle === 'notStarted') {
-        setGate(startFailureCopy('ATT_NOT_STARTED'))
-      } else if (lifecycle === 'closing' || lifecycle === 'ended' || lifecycle === 'cancelled') {
-        setGate(startFailureCopy('ATT_WINDOW_CLOSED'))
-      } else if (!compat.ok && !hasActive) {
-        setGate({ title: '当前环境不支持新开卷', body: compat.message })
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '加载失败')
-    } finally {
-      setLoading(false)
     }
+    void load()
+    return () => controller.abort()
   }, [examId])
 
-  useEffect(() => {
-    load()
-  }, [load])
-
   async function handleStart() {
-    if (!examId) return
+    if (!examId || !canStart || starting) return
     const compat = examCompatibility()
     if (!compat.ok) {
       setGate({ title: '当前环境不支持新开卷', body: compat.message })
@@ -87,7 +67,7 @@ export default function ExamBriefPage() {
         `/exams/${examId}/attempts`,
         {
           method: 'POST',
-          headers: { 'Idempotency-Key': newIdempotencyKey() },
+          headers: { 'Idempotency-Key': startKey },
         },
       )
       const attemptId = String(data.attemptId ?? data.id ?? '')
@@ -111,20 +91,11 @@ export default function ExamBriefPage() {
     }
   }
 
-  function handleResume() {
-    if (activeAttempt?.attemptId) {
-      navigate(`/attempts/${activeAttempt.attemptId}`, { replace: true })
-    }
-  }
-
-  const title = exam
-    ? String(exam.title ?? exam.examCode ?? examId)
-    : examId
-  const lifecycle = exam ? String(exam.lifecycle ?? '') : ''
-  const canStart = !gate && !activeAttempt && lifecycle === 'openForAttempt'
-  const maxAttempts = exam?.maxAttempts != null ? Number(exam.maxAttempts) : null
-  const remainingAttempts = exam?.remainingAttempts != null ? Number(exam.remainingAttempts) : null
-  const durationMinutes = exam?.durationMinutes != null ? Number(exam.durationMinutes) : null
+  const title = exam?.title || exam?.examCode || examId
+  const { lifecycle, remainingAttempts, maxAttempts, durationMinutes } = exam ?? {}
+  const resumable = !gate && exam?.activeAttemptId
+  const processing = exam?.attemptStatus === 'submitting'
+  const canStart = !gate && !resumable && exam?.canStartNewAttempt && exam.remainingAttempts > 0
 
   return (
     <div className="page">
@@ -140,49 +111,29 @@ export default function ExamBriefPage() {
         <section className="card gate-card" role="status">
           <h2>{gate.title}</h2>
           <p>{gate.body}</p>
-          {lifecycle === 'cancelled' && exam?.employeeVisibleReason != null && (
-            <p className="gate-extra">{String(exam.employeeVisibleReason)}</p>
-          )}
-          {Boolean(exam?.resultLocked) && (
-            <p className="gate-extra">结果锁定，异常处理中，请等待企业通知。</p>
-          )}
         </section>
       )}
 
       {error && !gate && <p className="form-error">{error}</p>}
 
-      {activeAttempt && (
+      {resumable && (
         <section className="card resume-prompt">
-          <h2>继续考试</h2>
+          <h2>{processing ? '交卷处理中' : '继续考试'}</h2>
           <p className="resume-text">
-            您有进行中的考试
-            {activeAttempt.attemptStatus
-              ? `（${activeAttempt.attemptStatus}）`
-              : ''}
-            ，是否继续作答？
+            {processing ? '正在处理本次交卷，请稍候。' : exam?.runStatus === 'paused'
+              ? '考试暂停中，恢复前只能查看原卷。' : '继续本次作答不会再次扣除考试次数。'}
           </p>
-          {!examCompatibility().ok && (
-            <p className="compat-banner risk">当前浏览器或视口不符合开卷要求，继续作答存在显示风险，但不阻断在途考试。</p>
-          )}
-          <button type="button" className="btn-primary" onClick={handleResume}>
-            继续考试
+          <button type="button" className="btn-primary" onClick={() => navigate(`/attempts/${resumable}`, { replace: true })}>
+            {processing ? '查看处理进度' : '继续考试'}
           </button>
         </section>
       )}
 
       {exam && (
         <section className="card">
-          <FiveDomainStatus
-            lifecycle={lifecycle}
-            runStatus={exam.runStatus != null ? String(exam.runStatus) : null}
-            remainingAttempts={remainingAttempts}
-            usedAttempts={exam.usedAttempts != null ? Number(exam.usedAttempts) : null}
-            resultState={exam.resultState != null ? String(exam.resultState) : null}
-            resultLocked={Boolean(exam.resultLocked)}
-            participationLabel={exam.participationLabel != null ? String(exam.participationLabel) : null}
-          />
+          <FiveDomainStatus {...exam} />
           <dl className="detail-list">
-            {exam.examCode != null && (
+            {lifecycle !== 'cancelled' && exam.examCode != null && (
               <div className="detail-row">
                 <dt>考试码</dt>
                 <dd>{String(exam.examCode)}</dd>
@@ -222,12 +173,18 @@ export default function ExamBriefPage() {
               </div>
             )}
           </dl>
+          {exam.attemptStatus === 'voided' && lifecycle !== 'cancelled' && (
+            <p>上次作答已作废。{exam.employeeVisibleReason}</p>
+          )}
+          {exam.latestAttemptId && !exam.activeAttemptId && (
+            <p><Link to={`/attempts/${exam.latestAttemptId}/result`}>查看最近一次作答结果</Link></p>
+          )}
           {canStart && (
             <button
               type="button"
               className="btn-primary"
               onClick={() => setConfirmStart(true)}
-              disabled={starting}
+              disabled={starting || confirmStart}
             >
               开始考试
             </button>

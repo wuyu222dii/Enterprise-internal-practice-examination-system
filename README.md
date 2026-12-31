@@ -42,16 +42,20 @@
 | [mini-program/](mini-program/) | 微信小程序（练习 / 模拟 / 正式任务查看 / 账号） |
 | [openapi/](openapi/) | OpenAPI 契约副本 |
 | [scripts/](scripts/) | 冒烟测试、压测脚本 |
-| [docker-compose.yml](docker-compose.yml) | 本地 PostgreSQL + Redis + MinIO |
+| [docker-compose.yml](docker-compose.yml) | 本地 PostgreSQL + Redis + MinIO，可选登录网关 |
 
 ## 快速启动
 
 ```bash
 docker compose up -d
-cd backend && mvn spring-boot:run
+cd backend && SPRING_PROFILES_ACTIVE=local mvn spring-boot:run
 cd web-admin && npm install && npm run dev
 cd web-exam && npm install && npm run dev
 ```
+
+快速启动默认直连后端。[500 人同时登录](docs/07-部署运维/00-本地与生产部署.md#500-人同时登录)需启用 Linux 网关，按[复测说明](scripts/load-test/README.md#同一时刻登录复测)验证实际入口。
+
+本地示例仅适用于隔离的开发数据。初次升级前请阅读[密钥和迁移说明](docs/07-部署运维/00-本地与生产部署.md#密钥与升级)，使用生产配置需分开提供字段、文件和短信密钥。完整验收结论见[62 项验收明细](docs/06-测试验收/验收追踪.md#本轮验收核对)。
 
 默认管理员：`ADMIN001` / `Admin@123`（首登须改密）。详见 [backend/README.md](backend/README.md)。
 

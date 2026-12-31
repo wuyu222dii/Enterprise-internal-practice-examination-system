@@ -1,6 +1,7 @@
 package com.examsystem.modules.exam.entity;
 
 import com.examsystem.common.JsonColumn;
+import com.examsystem.common.protection.ProtectedColumn;
 import jakarta.persistence.*;
 import org.hibernate.annotations.CreationTimestamp;
 import java.math.BigDecimal;
@@ -14,6 +15,7 @@ public class ExamResult {
     @Column(name = "total_score", nullable = false) private BigDecimal totalScore;
     @Column(name = "max_score", nullable = false) private BigDecimal maxScore;
     private Boolean passed;
+    @Convert(converter = ProtectedColumn.ExamDetail.class)
     @JsonColumn @Column(name = "detail_json", nullable = false) private String detailJson;
     @Column(name = "official_valid", nullable = false) private boolean officialValid = true;
     @CreationTimestamp @Column(name = "created_at", nullable = false, updatable = false) private Instant createdAt;

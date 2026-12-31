@@ -1,6 +1,10 @@
 package com.examsystem.config;
 
 import com.examsystem.common.RequestIdFilter;
+import com.examsystem.modules.auth.dto.LoginRequest;
+import com.examsystem.modules.exam.dto.SaveAnswerRequest;
+import jakarta.validation.Validator;
+import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
@@ -29,6 +33,15 @@ public class WebConfig {
         this.allowedOriginPatterns = patterns.isEmpty()
                 ? List.of("http://localhost:*", "http://127.0.0.1:*")
                 : patterns;
+    }
+
+    @Bean
+    SmartInitializingSingleton initializeExamValidation(Validator validator) {
+        // Include a list element so the first concurrent saves don't initialize its validator.
+        return () -> {
+            validator.validate(new LoginRequest("", "", ""));
+            validator.validate(new SaveAnswerRequest(List.of("A"), 1));
+        };
     }
 
     @Bean

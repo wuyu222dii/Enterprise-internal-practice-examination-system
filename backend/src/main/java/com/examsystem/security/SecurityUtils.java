@@ -38,9 +38,9 @@ public final class SecurityUtils {
         }
     }
 
-    public static void requireOwnerOrAdmin(String ownerEmployeeId) {
+    public static void requireOwner(String ownerEmployeeId) {
         EmployeePrincipal principal = requirePrincipal();
-        if (!principal.isAdmin() && !principal.getEmployeeId().equals(ownerEmployeeId)) {
+        if (!principal.getEmployeeId().equals(ownerEmployeeId)) {
             throw BusinessException.of(ErrorCode.SEC_FORBIDDEN, "无权访问该资源", 403);
         }
     }

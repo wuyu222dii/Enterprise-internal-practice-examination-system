@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { apiFetch } from '../api/client'
+import { ENTERPRISE_TIMEZONE, enterpriseDateTime } from '../formatTime'
 
 interface QuestionBankDto {
   id: string
@@ -13,8 +14,11 @@ interface ImportTask {
   status: string
   importableCount: number
   errorCount: number
-  totalCount?: number
+  totalCount: number
+  importedCount: number
   createdAt: string
+  lastActivityAt: string
+  fileAvailable: boolean
 }
 
 interface PagedTasks {
@@ -49,6 +53,7 @@ export default function ImportTasksPage() {
   const [tasks, setTasks] = useState<ImportTask[]>([])
   const [banks, setBanks] = useState<QuestionBankDto[]>([])
   const [total, setTotal] = useState(0)
+  const [timeZone, setTimeZone] = useState(ENTERPRISE_TIMEZONE)
   const [page, setPage] = useState(1)
   const [bankId, setBankId] = useState('')
   const [status, setStatus] = useState('')
@@ -67,7 +72,8 @@ export default function ImportTasksPage() {
       })
       if (bankId) params.set('questionBankId', bankId)
       if (status) params.set('status', status)
-      const { data } = await apiFetch<PagedTasks>(`/import/tasks?${params.toString()}`)
+      const { data, meta } = await apiFetch<PagedTasks>(`/import/tasks?${params.toString()}`)
+      setTimeZone(meta.timezone ?? ENTERPRISE_TIMEZONE)
       setTasks(data.items)
       setTotal(data.total)
     } catch (err) {
@@ -125,7 +131,7 @@ export default function ImportTasksPage() {
     <div className="page">
       <header className="page-header">
         <h1>导入任务</h1>
-        <p className="page-desc">题目导入任务列表（共 {total} 条）。过期任务不可继续导入，可重新校验。</p>
+        <p className="page-desc">共 {total} 条，时间按企业时区 {timeZone} 显示。连续 30 天无活动后过期，文件保留 180 天。清理前可重新校验。</p>
       </header>
 
       {error && <p className="form-error">{error}</p>}
@@ -185,9 +191,10 @@ export default function ImportTasksPage() {
                   <th>任务 ID</th>
                   <th>题库</th>
                   <th>状态</th>
-                  <th>可导入</th>
-                  <th>不可导入</th>
+                  <th>总数 / 可导入 / 不可导入</th>
+                  <th>实际导入</th>
                   <th>创建时间</th>
+                  <th>最后活动</th>
                   <th>操作</th>
                 </tr>
               </thead>
@@ -197,9 +204,10 @@ export default function ImportTasksPage() {
                     <td>{task.id}</td>
                     <td>{bankName(task.questionBankId)}</td>
                     <td>{STATUS_LABELS[task.status] ?? task.status}</td>
-                    <td>{task.importableCount}</td>
-                    <td>{task.errorCount}</td>
-                    <td>{task.createdAt ? new Date(task.createdAt).toLocaleString() : '—'}</td>
+                    <td>{task.totalCount} / {task.importableCount} / {task.errorCount}</td>
+                    <td>{task.importedCount}</td>
+                    <td>{enterpriseDateTime(task.createdAt, timeZone).replace('T', ' ')}</td>
+                    <td>{enterpriseDateTime(task.lastActivityAt, timeZone).replace('T', ' ')}</td>
                     <td>
                       {canContinue(task) && (
                         <>
@@ -207,13 +215,13 @@ export default function ImportTasksPage() {
                           {' · '}
                         </>
                       )}
-                      {task.status === 'needs_revalidation' && (
+                      {!canContinue(task) && (
                         <>
                           <Link to={`/import?taskId=${task.id}`}>查看</Link>
                           {' · '}
                         </>
                       )}
-                      {canRevalidate(task) && task.status !== 'preview_ready' && (
+                      {task.fileAvailable && canRevalidate(task) && task.status !== 'preview_ready' && (
                         <>
                           <button
                             type="button"

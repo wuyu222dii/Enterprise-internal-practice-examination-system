@@ -8,6 +8,8 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.HashSet;
+import java.util.Set;
 
 final class QuestionImportDeduper {
 
@@ -22,48 +24,41 @@ final class QuestionImportDeduper {
         List<Map<String, Object>> errorRows = new ArrayList<>(
                 (List<Map<String, Object>>) preview.getOrDefault("errorRows", List.of()));
 
-        Map<String, String> bankAnswers = new HashMap<>();
-        if (bankVersions != null) {
-            for (QuestionVersion version : bankVersions) {
-                String key = QuestionContentFingerprint.contentKey(
-                        version.getType(),
-                        version.getStem(),
-                        JsonHelper.toMapList(version.getOptionsJson())
-                );
-                bankAnswers.put(key, QuestionContentFingerprint.answerKey(
-                        JsonHelper.toStringList(version.getStandardAnswer())));
-            }
+        Map<String, Set<String>> bankAnswers = new HashMap<>();
+        for (QuestionVersion version : bankVersions) {
+            String key = QuestionContentFingerprint.contentKey(version.getType(), version.getStem(),
+                    JsonHelper.toMapList(version.getOptionsJson()));
+            bankAnswers.computeIfAbsent(key, ignored -> new HashSet<>()).add(
+                    QuestionContentFingerprint.answerKey(version.getType(), JsonHelper.toStringList(version.getStandardAnswer())));
         }
 
-        Map<String, String> fileAnswers = new LinkedHashMap<>();
-        List<Map<String, Object>> kept = new ArrayList<>();
+        // Decide the whole group before retaining the first row. A later conflicting answer invalidates it too.
+        Map<String, Set<String>> fileAnswers = new HashMap<>();
+        List<String> keys = new ArrayList<>();
         for (Map<String, Object> row : validRows) {
             String type = String.valueOf(row.get("type"));
-            String stem = String.valueOf(row.getOrDefault("stem", ""));
-            List<Map<String, Object>> options = optionsOf(row);
-            List<String> answers = answersOf(row);
-            String key = QuestionContentFingerprint.contentKey(type, stem, options);
-            String answer = QuestionContentFingerprint.answerKey(answers);
-            if (fileAnswers.containsKey(key)) {
-                boolean same = fileAnswers.get(key).equals(answer);
-                errorRows.add(conflictError(
-                        row,
-                        same ? "duplicate" : "conflict",
-                        same ? "与文件内其他行重复，不导入" : "与文件内其他行冲突（题干与选项相同但答案不同），不导入"
-                ));
-                continue;
+            String key = QuestionContentFingerprint.contentKey(type, String.valueOf(row.get("stem")), optionsOf(row));
+            keys.add(key);
+            fileAnswers.computeIfAbsent(key, ignored -> new HashSet<>()).add(
+                    QuestionContentFingerprint.answerKey(type, answersOf(row)));
+        }
+        List<Map<String, Object>> kept = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (int i = 0; i < validRows.size(); i++) {
+            var row = validRows.get(i);
+            String key = keys.get(i);
+            Set<String> incoming = fileAnswers.get(key);
+            if (incoming.size() > 1) {
+                errorRows.add(conflictError(row, "conflict", "文件中同题答案不一致，请统一答案后重新上传"));
+            } else if (bankAnswers.containsKey(key)) {
+                boolean same = bankAnswers.get(key).equals(incoming);
+                errorRows.add(conflictError(row, same ? "duplicate" : "conflict", same
+                        ? "与库中已有题目重复，请移除此行" : "与库中已有题目答案冲突，请在单题维护中修订"));
+            } else if (!seen.add(key)) {
+                errorRows.add(conflictError(row, "duplicate", "与文件内前一条题目重复，请移除此行"));
+            } else {
+                kept.add(row);
             }
-            fileAnswers.put(key, answer);
-            if (bankAnswers.containsKey(key)) {
-                boolean same = bankAnswers.get(key).equals(answer);
-                errorRows.add(conflictError(
-                        row,
-                        same ? "duplicate" : "conflict",
-                        same ? "与题库已有题目重复，不导入" : "与题库已有题目冲突（题干与选项相同但答案不同），不导入"
-                ));
-                continue;
-            }
-            kept.add(row);
         }
         preview.put("validRows", kept);
         preview.put("errorRows", errorRows);

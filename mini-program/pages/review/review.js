@@ -1,3 +1,4 @@
+const { examResultView } = require('../../utils/examLabels')
 const app = getApp()
 
 Page({
@@ -31,10 +32,15 @@ Page({
     })
     if (kind === 'mock') {
       this.loadMock()
-    } else if (kind === 'exam') {
-      this.loadExam()
-    } else {
+    } else if (kind === 'practice') {
       this.loadPractice()
+    }
+  },
+
+  onShow() {
+    if (this.data.kind === 'exam' && app.requireAccess()) {
+      this.setData({ items: [], subtitle: '', scoreText: '', loading: true, error: '' })
+      this.loadExam()
     }
   },
 
@@ -45,7 +51,7 @@ Page({
       success: (res) => {
         if (res.statusCode === 200 && res.data?.data) {
           const data = res.data.data
-          const items = (data.items || []).map((item, index) => ({
+          const items = (data.items || []).filter(item => item.userAnswer).map((item, index) => ({
             ...item,
             order: item.order || index + 1,
             userAnswerText: (item.userAnswer || []).join(', ') || '未作答',
@@ -53,7 +59,7 @@ Page({
           }))
           this.setData({
             items,
-            subtitle: `共 ${data.questionCount || items.length} 题`,
+            subtitle: (data.status === 'abandoned' ? '已主动结束 · ' : '') + '已提交 ' + items.length + ' 题',
           })
         } else {
           this.setData({ error: res.data?.error?.message || '加载复盘失败' })
@@ -75,7 +81,9 @@ Page({
             this.setData({
               abandoned: true,
               subtitle: '本次模拟已放弃，不生成成绩',
-              items: [],
+              items: (data.items || []).map(item => ({
+                ...item, userAnswerText: (item.userAnswer || []).join(', ') || '未作答',
+              })),
             })
             return
           }
@@ -92,7 +100,7 @@ Page({
           this.setData({
             items,
             scoreText,
-            subtitle: `共 ${items.length} 题`,
+            subtitle: '共 ' + items.length + ' 题 · 正确 ' + data.correctCount + ' · 错误 ' + data.wrongCount + ' · 未答 ' + (items.length - data.correctCount - data.wrongCount),
           })
         } else {
           this.setData({ error: res.data?.error?.message || '加载复盘失败' })
@@ -110,31 +118,23 @@ Page({
       success: (res) => {
         if (res.statusCode === 200 && res.data?.data) {
           const data = res.data.data
+          const { notice, summary, canReview } = examResultView(data)
           const visibility = data.visibility || {}
-          if (!visibility.summaryVisible) {
-            this.setData({
-              subtitle: data.neutralMessage || data.cancelNotice || '成绩尚未公开',
-              scoreText: '',
-              items: [],
-            })
-            return
-          }
-          let scoreText = data.totalScore != null ? `官方成绩 ${data.totalScore}/${data.maxScore}` : ''
-          if (visibility.passConclusionVisible && data.passed != null) {
-            scoreText += data.passed ? ' · 通过' : ' · 未通过'
-          }
-          const items = visibility.perItemReviewAllowed
+          const items = canReview
             ? (data.items || []).map((item, index) => ({
-                ...item,
+                itemId: item.itemId,
                 order: item.order || index + 1,
-                userAnswerText: (item.userAnswer || []).join(', ') || '未作答',
-                standardAnswerText: (item.standardAnswer || []).join(', '),
+                stem: item.stem,
+                isCorrect: visibility.showAnswers ? item.isCorrect : null,
+                userAnswerText: visibility.showAnswers ? (item.userAnswer || []).join(', ') || '未作答' : '',
+                standardAnswerText: visibility.showAnswers ? (item.standardAnswer || []).join(', ') : '',
+                explanation: visibility.showExplanation ? item.explanation : '',
               }))
             : []
           this.setData({
             items,
-            scoreText,
-            subtitle: items.length ? `共 ${items.length} 题` : '已公开官方汇总',
+            scoreText: summary,
+            subtitle: notice || (items.length ? `共 ${items.length} 题` : '逐题复盘暂不可用'),
           })
         } else {
           this.setData({ error: res.data?.error?.message || '加载复盘失败' })
@@ -148,6 +148,8 @@ Page({
   onBack() {
     if (this.data.kind === 'mock') {
       wx.navigateBack({ delta: 2 })
+    } else if (this.data.kind === 'exam') {
+      wx.navigateBack()
     } else {
       wx.switchTab({ url: '/pages/home/home' })
     }

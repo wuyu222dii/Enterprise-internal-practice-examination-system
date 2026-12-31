@@ -15,7 +15,17 @@ public final class LogSanitizer {
         return phone.substring(0, 3) + "****" + phone.substring(phone.length() - 4);
     }
 
+    public static String redactText(String text) {
+        if (text == null) return null;
+        return text.replaceAll("(?<!\\d)(\\d{3})\\d{4}(\\d{4})(?!\\d)", "$1****$2")
+                .replaceAll("(?i)(?:password|token|密码|验证码|bearer)(?:\\s*[:=：]\\s*|\\s+)\\S+|sess_[a-f0-9-]{36}", "***");
+    }
+
     public static Object redact(Object value) {
+        if (value instanceof String text) return redactText(text);
+        if (value instanceof java.util.Collection<?> values) {
+            return values.stream().map(LogSanitizer::redact).toList();
+        }
         if (!(value instanceof Map<?, ?> map)) {
             return value;
         }
@@ -24,7 +34,7 @@ public final class LogSanitizer {
             String key = String.valueOf(entry.getKey());
             String lower = key.toLowerCase();
             if (lower.contains("password")
-                    || lower.contains("token")
+                    || lower.contains("token") || lower.contains("answer") || lower.contains("credential")
                     || lower.contains("secret")
                     || lower.contains("code")
                     || lower.contains("openid")) {

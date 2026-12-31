@@ -10,6 +10,8 @@ public class AuditLog {
     @Id private String id;
     @Column(name = "occurred_at", nullable = false, updatable = false) private Instant occurredAt;
     @Column(name = "actor_employee_id", length = 32) private String actorEmployeeId;
+    @Column(name = "actor_role", length = 24) private String actorRole;
+    @Column(length = 24) private String outcome;
     @Column(name = "action_type", nullable = false, length = 100) private String actionType;
     @Column(name = "target_type", length = 100) private String targetType;
     @Column(name = "target_id", length = 32) private String targetId;
@@ -28,6 +30,10 @@ public class AuditLog {
     public void setOccurredAt(Instant occurredAt) { this.occurredAt = occurredAt; }
     public String getActorEmployeeId() { return actorEmployeeId; }
     public void setActorEmployeeId(String actorEmployeeId) { this.actorEmployeeId = actorEmployeeId; }
+    public String getActorRole() { return actorRole; }
+    public void setActorRole(String actorRole) { this.actorRole = actorRole; }
+    public String getOutcome() { return outcome; }
+    public void setOutcome(String outcome) { this.outcome = outcome; }
     public String getActionType() { return actionType; }
     public void setActionType(String actionType) { this.actionType = actionType; }
     public String getTargetType() { return targetType; }

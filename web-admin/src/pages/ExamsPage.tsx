@@ -1,20 +1,15 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { apiFetch } from '../api/client'
 import { FiveDomainStatus } from '../FiveDomainStatus'
 import { formatEnterpriseTime } from '../formatTime'
+import type { ExamSummary } from '../api/exams'
 
-interface ExamSummary {
-  id: string
-  title: string
+interface ExamRow extends ExamSummary {
   description: string | null
-  lifecycle: string
-  runStatus: string
   openStartAt: string | null
   stopAttemptAt: string | null
   publishedVersionId: string | null
-  resultLocked: boolean
-  resultState?: string | null
   examCode?: string | null
 }
 
@@ -26,53 +21,60 @@ interface DescriptionRevision {
 }
 
 interface PagedExams {
-  items: ExamSummary[]
+  items: ExamRow[]
   total: number
   page: number
   pageSize: number
 }
 
 export default function ExamsPage() {
-  const [exams, setExams] = useState<ExamSummary[]>([])
+  const [exams, setExams] = useState<ExamRow[]>([])
   const [total, setTotal] = useState(0)
+  const [page, setPage] = useState(1)
+  const [timeZone, setTimeZone] = useState<string>()
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
   const [cancellingId, setCancellingId] = useState('')
-  const [cancelTarget, setCancelTarget] = useState<ExamSummary | null>(null)
+  const [cancelTarget, setCancelTarget] = useState<ExamRow | null>(null)
   const [employeeVisibleReason, setEmployeeVisibleReason] = useState('')
   const [internalReason, setInternalReason] = useState('')
-  const [reviseTarget, setReviseTarget] = useState<ExamSummary | null>(null)
+  const [reviseTarget, setReviseTarget] = useState<ExamRow | null>(null)
   const [reviseBody, setReviseBody] = useState('')
   const [revisions, setRevisions] = useState<DescriptionRevision[]>([])
   const [revising, setRevising] = useState(false)
 
-  const loadExams = useCallback(async () => {
+  const [refresh, setRefresh] = useState(0)
+
+  function changePage(next: number) {
     setLoading(true)
     setError('')
-    try {
-      const { data } = await apiFetch<PagedExams>('/admin/exams?page=1&pageSize=50')
-      setExams(data.items)
-      setTotal(data.total)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '加载考试列表失败')
-    } finally {
-      setLoading(false)
-    }
-  }, [])
+    setPage(next)
+  }
 
   useEffect(() => {
-    loadExams()
-  }, [loadExams])
+    const controller = new AbortController()
+    const { signal } = controller
+    apiFetch<PagedExams>(`/admin/exams?page=${page}&pageSize=50`, { signal })
+      .then(({ data, meta }) => {
+        if (signal.aborted) return
+        setTimeZone(meta.timezone)
+        setExams(data.items)
+        setTotal(data.total)
+      })
+      .catch(err => { if (!signal.aborted) setError(err instanceof Error ? err.message : '加载考试列表失败') })
+      .finally(() => { if (!signal.aborted) setLoading(false) })
+    return () => controller.abort()
+  }, [page, refresh])
 
-  function openCancel(exam: ExamSummary) {
+  function openCancel(exam: ExamRow) {
     setCancelTarget(exam)
     setEmployeeVisibleReason('')
     setInternalReason('')
     setError('')
   }
 
-  async function openRevise(exam: ExamSummary) {
+  async function openRevise(exam: ExamRow) {
     setReviseTarget(exam)
     setReviseBody(exam.description ?? '')
     setError('')
@@ -99,7 +101,8 @@ export default function ExamsPage() {
       })
       setSuccess('考试说明已修订')
       setReviseTarget(null)
-      await loadExams()
+      setLoading(true)
+      setRefresh(value => value + 1)
     } catch (err) {
       setError(err instanceof Error ? err.message : '修订失败')
     } finally {
@@ -124,7 +127,8 @@ export default function ExamsPage() {
         }),
       })
       setCancelTarget(null)
-      await loadExams()
+      setLoading(true)
+      setRefresh(value => value + 1)
     } catch (err) {
       setError(err instanceof Error ? err.message : '取消失败')
     } finally {
@@ -132,7 +136,7 @@ export default function ExamsPage() {
     }
   }
 
-  function isPublished(exam: ExamSummary) {
+  function isPublished(exam: ExamRow) {
     return Boolean(exam.publishedVersionId) && exam.lifecycle !== 'draft'
   }
 
@@ -172,7 +176,10 @@ export default function ExamsPage() {
             <tbody>
               {exams.map((exam) => (
                 <tr key={exam.id}>
-                  <td>{exam.title}</td>
+                  <td>
+                    {exam.title}
+                    {exam.reviewRequired && <p className="locked-banner">需核对 · {exam.reviewReason}</p>}
+                  </td>
                   <td>{exam.examCode || '—'}</td>
                   <td>
                     <FiveDomainStatus
@@ -182,13 +189,13 @@ export default function ExamsPage() {
                       resultLocked={exam.resultLocked}
                     />
                   </td>
-                  <td>{formatEnterpriseTime(exam.openStartAt)}</td>
+                  <td>
+                    <div>{formatEnterpriseTime(exam.openStartAt, timeZone)}</div>
+                    <div>停止新开卷 {formatEnterpriseTime(exam.stopAttemptAt, timeZone)}</div>
+                  </td>
                   <td>
                     {exam.lifecycle === 'draft' && (
-                      <>
-                        <Link to={`/exams/${exam.id}/wizard`}>继续配置</Link>
-                        {' · '}
-                      </>
+                      <Link to={`/exams/${exam.id}/wizard`}>继续配置</Link>
                     )}
                     {isPublished(exam) && exam.lifecycle !== 'cancelled' && (
                       <>
@@ -198,9 +205,13 @@ export default function ExamsPage() {
                         {' · '}
                       </>
                     )}
-                    <Link to={`/monitor`}>监控</Link>
-                    {' · '}
-                    <Link to={`/scores`}>成绩</Link>
+                    {isPublished(exam) && (
+                      <>
+                        <Link to={`/monitor?examId=${exam.id}`}>监控</Link>
+                        {' · '}
+                        <Link to={`/scores?examId=${exam.id}`}>成绩</Link>
+                      </>
+                    )}
                     {exam.lifecycle !== 'cancelled' && exam.lifecycle !== 'draft' && (
                       <>
                         {' · '}
@@ -220,8 +231,12 @@ export default function ExamsPage() {
             </tbody>
           </table>
         )}
-        {!loading && total > exams.length && (
-          <p className="page-desc">共 {total} 条，当前显示 {exams.length} 条</p>
+        {!loading && total > 50 && (
+          <div className="inline-form">
+            <button type="button" className="btn-secondary" onClick={() => changePage(page - 1)} disabled={page === 1}>上一页</button>
+            <span>第 {page} / {Math.ceil(total / 50)} 页，共 {total} 条</span>
+            <button type="button" className="btn-secondary" onClick={() => changePage(page + 1)} disabled={page * 50 >= total}>下一页</button>
+          </div>
         )}
       </section>
 
@@ -246,7 +261,7 @@ export default function ExamsPage() {
                 <ul className="revision-list">
                   {revisions.map((row) => (
                     <li key={row.id}>
-                      <span>{formatEnterpriseTime(row.createdAt)}</span>
+                      <span>{formatEnterpriseTime(row.createdAt, timeZone)}</span>
                       <p>{row.body || '（空）'}</p>
                     </li>
                   ))}

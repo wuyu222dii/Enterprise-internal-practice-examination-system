@@ -14,6 +14,7 @@ public class Exam {
     @Column(columnDefinition = "text") private String description;
     @Column(nullable = false, length = 30) private String lifecycle = "draft";
     @Column(name = "run_status", nullable = false, length = 20) private String runStatus = "normal";
+    @Column(name = "closed_at") private Instant closedAt;
     @Column(name = "open_start_at") private Instant openStartAt;
     @Column(name = "stop_attempt_at") private Instant stopAttemptAt;
     @Column(name = "published_version_id", length = 32) private String publishedVersionId;
@@ -32,7 +33,12 @@ public class Exam {
     public String getDescription() { return description; }
     public void setDescription(String description) { this.description = description; }
     public String getLifecycle() { return lifecycle; }
-    public void setLifecycle(String lifecycle) { this.lifecycle = lifecycle; }
+    public void setLifecycle(String lifecycle) {
+        if (!java.util.Objects.equals(this.lifecycle, lifecycle)) {
+            closedAt = "ended".equals(lifecycle) || "cancelled".equals(lifecycle) ? Instant.now() : null;
+            this.lifecycle = lifecycle;
+        }
+    }
     public String getRunStatus() { return runStatus; }
     public void setRunStatus(String runStatus) { this.runStatus = runStatus; }
     public Instant getOpenStartAt() { return openStartAt; }

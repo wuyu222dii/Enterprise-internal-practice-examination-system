@@ -45,12 +45,18 @@ class ObservationWindowIntegrationTest {
     @Autowired
     private ExamService examService;
 
+    @Autowired
+    private com.examsystem.modules.exam.ExamLifecycleSupport lifecycle;
+
     @Test
     void expiredAttemptIsReadOnlyUntilObservationEndsThenTimeoutSubmits() throws Exception {
         String adminToken = TestAuthHelper.loginAdmin(mockMvc, objectMapper);
         String examToken = TestAuthHelper.loginAdminForExamClient(mockMvc, objectMapper);
         String examId = TestExamHelper.createAndPublishExam(mockMvc, objectMapper, adminToken, "观察窗考试");
         String attemptId = TestExamHelper.startAttempt(mockMvc, objectMapper, examToken, examId);
+        Exam exam = examRepository.findById(examId).orElseThrow();
+        assertThat(lifecycle.resolveLifecycle(exam, exam.getStopAttemptAt())).isEqualTo("closing");
+        assertThat(lifecycle.wrappingBlockReason(exam, exam.getStopAttemptAt())).isEqualTo("inProgressAttempts");
 
         MvcResult paper = mockMvc.perform(get("/attempts/" + attemptId + "/paper")
                         .header("Authorization", "Bearer " + examToken))
@@ -108,6 +114,10 @@ class ObservationWindowIntegrationTest {
         String examId = TestExamHelper.createAndPublishExam(mockMvc, objectMapper, adminToken, "收尾观察考试");
 
         Exam exam = examRepository.findById(examId).orElseThrow();
+        Instant stop = exam.getStopAttemptAt();
+        assertThat(lifecycle.resolveLifecycle(exam, stop)).isEqualTo("closing");
+        assertThat(lifecycle.wrappingBlockReason(exam, stop)).isEqualTo("observation");
+        assertThat(lifecycle.resolveLifecycle(exam, stop.plusSeconds(20))).isEqualTo("ended");
         exam.setStopAttemptAt(Instant.now().minusSeconds(2));
         examRepository.save(exam);
 

@@ -32,14 +32,31 @@ public class AuditController {
             @RequestParam(required = false) String targetType,
             @RequestParam(required = false) String targetId
     ) {
-        return ApiResponse.ok(
-                auditService.list(page, pageSize, actionType, targetType, targetId),
-                metaFactory.build()
-        );
+        var records = auditService.list(page, pageSize, actionType, targetType, targetId);
+        auditService.log("audit.view", "AuditLog", null, null, Map.of("page", page, "count", records.items().size()), null);
+        return ApiResponse.ok(records, metaFactory.build());
+    }
+
+    @GetMapping(value = "/export", produces = "application/json")
+    public org.springframework.http.ResponseEntity<PageDto<Map<String, Object>>> export(
+            @RequestParam(defaultValue = "1") int page,
+            @RequestParam(defaultValue = "20") int pageSize,
+            @RequestParam(required = false) String actionType,
+            @RequestParam(required = false) String targetType,
+            @RequestParam(required = false) String targetId
+    ) {
+        var records = auditService.list(page, pageSize, actionType, targetType, targetId);
+        auditService.log("audit.export", "AuditLog", null, null,
+                Map.of("page", page, "count", records.items().size()), null);
+        return org.springframework.http.ResponseEntity.ok()
+                .header("Content-Disposition", "attachment; filename=audit.json")
+                .cacheControl(org.springframework.http.CacheControl.noStore()).body(records);
     }
 
     @GetMapping("/integrity")
     public ApiResponse<Map<String, Object>> verifyIntegrity() {
-        return ApiResponse.ok(auditService.verifyIntegrity(), metaFactory.build());
+        var result = auditService.verifyIntegrity();
+        auditService.log("audit.verify", "AuditLog", null, null, result, null);
+        return ApiResponse.ok(result, metaFactory.build());
     }
 }

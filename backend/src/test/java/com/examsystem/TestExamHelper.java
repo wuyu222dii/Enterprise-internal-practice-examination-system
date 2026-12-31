@@ -56,9 +56,10 @@ final class TestExamHelper {
                         .content("""
                                 {
                                   "title": "%s",
-                                  "openStartAt": "%s"
+                                  "openStartAt": "%s",
+                                  "stopAttemptAt": "%s"
                                 }
-                                """.formatted(title, Instant.now().minusSeconds(60).toString())))
+                                """.formatted(title, Instant.now().minusSeconds(60), Instant.now().plusSeconds(7200))))
                 .andExpect(status().isOk());
 
         String rules = """

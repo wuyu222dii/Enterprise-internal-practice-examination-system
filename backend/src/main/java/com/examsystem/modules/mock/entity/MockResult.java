@@ -1,6 +1,7 @@
 package com.examsystem.modules.mock.entity;
 
 import com.examsystem.common.JsonColumn;
+import com.examsystem.common.protection.ProtectedColumn;
 import jakarta.persistence.*;
 import org.hibernate.annotations.CreationTimestamp;
 import java.math.BigDecimal;
@@ -13,6 +14,7 @@ public class MockResult {
     @Column(name = "mock_attempt_id", nullable = false, unique = true, length = 32) private String mockAttemptId;
     @Column(name = "total_score", nullable = false) private BigDecimal totalScore;
     @Column(name = "max_score", nullable = false) private BigDecimal maxScore;
+    @Convert(converter = ProtectedColumn.MockDetail.class)
     @JsonColumn @Column(name = "detail_json", nullable = false) private String detailJson;
     @CreationTimestamp @Column(name = "created_at", nullable = false, updatable = false) private Instant createdAt;
 

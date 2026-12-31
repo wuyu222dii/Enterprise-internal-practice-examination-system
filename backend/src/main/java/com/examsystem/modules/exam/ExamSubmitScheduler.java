@@ -18,7 +18,7 @@ public class ExamSubmitScheduler {
         this.examService = examService;
     }
 
-    @Scheduled(fixedDelayString = "${exam.scheduler.auto-submit-ms:60000}")
+    @Scheduled(fixedDelayString = "${exam.scheduler.auto-submit-ms:5000}")
     public void autoSubmitExpiredAttempts() {
         try {
             examService.advanceExamLifecycles();

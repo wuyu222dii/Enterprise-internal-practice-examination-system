@@ -19,7 +19,8 @@
         <view class="domain-cell"><text class="dt">尝试</text><text class="dd">{{item.domain.attempt}}</text></view>
         <view class="domain-cell"><text class="dt">结果</text><text class="dd">{{item.domain.result}}</text></view>
       </view>
-      <view class="card-meta" wx:if="{{item.examCode}}">{{item.examCode}}</view>
+      <view class="card-meta" wx:if="{{item.statusHint}}">{{item.statusHint}}</view>
+      <view class="card-meta" wx:if="{{item.lifecycle !== 'cancelled' && item.examCode}}">{{item.examCode}}</view>
     </view>
   </view>
 </view>

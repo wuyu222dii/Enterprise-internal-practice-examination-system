@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { useEffect, useState, type FormEvent } from 'react'
+import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { apiFetch } from '../api/client'
+import { attemptStatusLabel, type AdminAttempt } from '../api/exams'
+import { formatEnterpriseTime } from '../formatTime'
 
 interface PaperOption {
   key: string
@@ -17,17 +19,9 @@ interface PaperItem {
   standardAnswer?: string[]
 }
 
-interface AttemptDetail {
-  attemptId: string
-  employeeId: string
-  attemptNumber: number
-  attemptStatus: string
-  voided: boolean
-  startedAt: string | null
-  submittedAt?: string | null
-  totalScore?: number
-  maxScore?: number
-  passed?: boolean
+interface AttemptDetail extends AdminAttempt {
+  resultLocked: boolean
+  lifecycle: string
   paper?: {
     items: PaperItem[]
   }
@@ -42,6 +36,8 @@ const TYPE_LABELS: Record<string, string> = {
 
 export default function AttemptDetailPage() {
   const { examId, attemptId } = useParams<{ examId: string; attemptId: string }>()
+  const [params] = useSearchParams()
+  const [timeZone, setTimeZone] = useState<string>()
   const [detail, setDetail] = useState<AttemptDetail | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -50,29 +46,40 @@ export default function AttemptDetailPage() {
   const [internalReason, setInternalReason] = useState('')
   const [voiding, setVoiding] = useState(false)
 
-  const load = useCallback(async () => {
-    if (!examId || !attemptId) return
-    setLoading(true)
-    setError('')
-    try {
-      const { data } = await apiFetch<AttemptDetail>(
-        `/admin/exams/${examId}/attempts/${attemptId}`,
-      )
-      setDetail(data)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '加载尝试详情失败')
-    } finally {
-      setLoading(false)
-    }
-  }, [examId, attemptId])
+  const [refresh, setRefresh] = useState(0)
 
   useEffect(() => {
-    load()
-  }, [load])
+    if (!examId || !attemptId) return
+    const controller = new AbortController()
+    const { signal } = controller
+    apiFetch<AttemptDetail>(`/admin/exams/${examId}/attempts/${attemptId}`, { signal })
+      .then(({ data, meta }) => {
+        if (signal.aborted) return
+        setTimeZone(meta.timezone)
+        setDetail(data)
+      })
+      .catch(err => {
+        if (signal.aborted) return
+        setDetail(null)
+        setError(err instanceof Error ? err.message : '加载尝试详情失败')
+      })
+      .finally(() => { if (!signal.aborted) setLoading(false) })
+    return () => controller.abort()
+  }, [examId, attemptId, refresh])
+
+  const canVoid = detail && detail.attemptId === attemptId && !detail.voided && !detail.resultLocked && detail.lifecycle !== 'cancelled'
+    && ['inProgress', 'completed'].includes(detail.attemptStatus)
+  const back = new URLSearchParams({ examId: examId ?? '', page: params.get('page') ?? '1' })
+  if (detail) back.set('employeeId', detail.employeeId)
 
   async function handleVoid(e: FormEvent) {
     e.preventDefault()
-    if (!examId || !attemptId) return
+    if (!examId || !attemptId || !canVoid || voiding) return
+    if (!employeeReason.trim() || !internalReason.trim()) {
+      setError('请分别填写员工可见原因和内部原因')
+      return
+    }
+    if (!window.confirm(`确认作废员工 ${detail.employeeId} 的第 ${detail.attemptNumber} 次尝试？作废后保留原试卷、答案和得分，立即重算成绩并返还一次机会。返还不会延长开放时间，也不会覆盖其他通过记录。`)) return
     setVoiding(true)
     setError('')
     setSuccess('')
@@ -80,14 +87,16 @@ export default function AttemptDetailPage() {
       await apiFetch(`/admin/exams/${examId}/attempts/${attemptId}/void`, {
         method: 'POST',
         body: JSON.stringify({
-          employeeVisibleReason: employeeReason,
-          internalReason,
+          employeeVisibleReason: employeeReason.trim(),
+          internalReason: internalReason.trim(),
         }),
       })
-      setSuccess('尝试已作废')
+      setSuccess('尝试已作废，已返还一次机会并重新计算成绩。')
       setEmployeeReason('')
       setInternalReason('')
-      await load()
+      setLoading(true)
+      setDetail(null)
+      setRefresh(value => value + 1)
     } catch (err) {
       setError(err instanceof Error ? err.message : '作废失败')
     } finally {
@@ -105,7 +114,7 @@ export default function AttemptDetailPage() {
       </header>
 
       <p>
-        <Link to="/scores">← 返回成绩报表</Link>
+        <Link to={`/scores?${back}`}>← 返回成绩报表</Link>
       </p>
 
       {error && <p className="form-error">{error}</p>}
@@ -123,15 +132,20 @@ export default function AttemptDetailPage() {
               <dt>第几次尝试</dt>
               <dd>{detail.attemptNumber}</dd>
               <dt>状态</dt>
-              <dd>
-                {detail.attemptStatus}
-                {detail.voided ? '（已作废）' : ''}
-              </dd>
+              <dd>{attemptStatusLabel(detail)}</dd>
+              {detail.voided && (
+                <>
+                  <dt>员工可见原因</dt>
+                  <dd>{detail.employeeVisibleReason || '—'}</dd>
+                  <dt>内部原因</dt>
+                  <dd>{detail.internalReason || '—'}</dd>
+                </>
+              )}
               <dt>开始时间</dt>
-              <dd>{detail.startedAt ? new Date(detail.startedAt).toLocaleString() : '—'}</dd>
+              <dd>{formatEnterpriseTime(detail.startedAt, timeZone)}</dd>
               <dt>交卷时间</dt>
-              <dd>{detail.submittedAt ? new Date(detail.submittedAt).toLocaleString() : '—'}</dd>
-              <dt>得分</dt>
+              <dd>{formatEnterpriseTime(detail.submittedAt, timeZone)}</dd>
+              <dt>当次得分</dt>
               <dd>
                 {detail.totalScore != null ? `${detail.totalScore} / ${detail.maxScore ?? '—'}` : '—'}
               </dd>
@@ -165,9 +179,13 @@ export default function AttemptDetailPage() {
             )}
           </section>
 
-          {!detail.voided && detail.attemptStatus !== 'voided' && (
+          {detail.attemptStatus === 'submitting' && (
+            <p className="stub-note">正在交卷，请等待评分完成后刷新页面再作废。</p>
+          )}
+          {canVoid && (
             <section className="card">
               <h2>作废此尝试</h2>
+              <p className="page-desc">员工只能看到第一项说明。内部原因仅用于管理和审计。</p>
               <form className="stack-form" onSubmit={handleVoid}>
                 <label>
                   员工可见原因
@@ -185,7 +203,7 @@ export default function AttemptDetailPage() {
                     required
                   />
                 </label>
-                <button type="submit" className="btn-primary" disabled={voiding}>
+                <button type="submit" className="btn-primary" disabled={voiding || loading}>
                   {voiding ? '提交中…' : '作废'}
                 </button>
               </form>

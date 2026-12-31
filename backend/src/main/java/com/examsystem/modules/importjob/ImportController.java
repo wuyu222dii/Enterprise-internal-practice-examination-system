@@ -1,7 +1,6 @@
 package com.examsystem.modules.importjob;
 
 import com.examsystem.common.ApiResponse;
-import com.examsystem.common.IdempotencyService;
 import com.examsystem.common.MetaFactory;
 import com.examsystem.common.PageDto;
 import org.springframework.http.HttpHeaders;
@@ -28,12 +27,10 @@ import java.util.Map;
 public class ImportController {
 
     private final ImportService importService;
-    private final IdempotencyService idempotencyService;
     private final MetaFactory metaFactory;
 
-    public ImportController(ImportService importService, IdempotencyService idempotencyService, MetaFactory metaFactory) {
+    public ImportController(ImportService importService, MetaFactory metaFactory) {
         this.importService = importService;
-        this.idempotencyService = idempotencyService;
         this.metaFactory = metaFactory;
     }
 
@@ -81,25 +78,15 @@ public class ImportController {
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             @RequestBody Map<String, Object> body
     ) {
-        Runnable action = () -> {
-            Map<String, Object> hierarchyConfirm = new java.util.HashMap<>();
-            if (body.get("hierarchyConfirm") instanceof Map<?, ?> map) {
-                map.forEach((key, value) -> hierarchyConfirm.put(String.valueOf(key), value));
-            }
-            if (body.containsKey("confirmPendingHierarchy")) {
-                hierarchyConfirm.put("confirmPendingHierarchy", body.get("confirmPendingHierarchy"));
-            }
-            importService.confirm(id, String.valueOf(body.get("confirmToken")), hierarchyConfirm);
-        };
-        if (idempotencyKey != null) {
-            idempotencyService.execute(idempotencyKey, "import:confirm:" + id, Object.class, () -> {
-                action.run();
-                return Collections.emptyMap();
-            });
-        } else {
-            action.run();
+        Map<String, Object> hierarchyConfirm = new java.util.HashMap<>();
+        if (body.get("hierarchyConfirm") instanceof Map<?, ?> map) {
+            map.forEach((key, value) -> hierarchyConfirm.put(String.valueOf(key), value));
         }
-        return ApiResponse.ok(Collections.emptyMap(), metaFactory.build());
+        if (body.containsKey("confirmPendingHierarchy")) {
+            hierarchyConfirm.put("confirmPendingHierarchy", body.get("confirmPendingHierarchy"));
+        }
+        return ApiResponse.ok(importService.confirm(id, String.valueOf(body.get("confirmToken")),
+                hierarchyConfirm, idempotencyKey), metaFactory.build());
     }
 
     @PostMapping("/tasks/{id}/cancel")

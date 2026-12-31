@@ -10,6 +10,8 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.web.servlet.HandlerExceptionResolver;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.web.authentication.WebAuthenticationDetailsSource;
 import org.springframework.stereotype.Component;
@@ -27,7 +29,11 @@ public class TokenAuthenticationFilter extends OncePerRequestFilter {
     private final SessionService sessionService;
     private final EmployeeRepository employeeRepository;
 
-    public TokenAuthenticationFilter(SessionService sessionService, EmployeeRepository employeeRepository) {
+    private final HandlerExceptionResolver resolver;
+
+    public TokenAuthenticationFilter(SessionService sessionService, EmployeeRepository employeeRepository,
+            @Qualifier("handlerExceptionResolver") HandlerExceptionResolver resolver) {
+        this.resolver = resolver;
         this.sessionService = sessionService;
         this.employeeRepository = employeeRepository;
     }
@@ -40,7 +46,12 @@ public class TokenAuthenticationFilter extends OncePerRequestFilter {
             authenticateToken(token, request);
         }
         if (SecurityContextHolder.getContext().getAuthentication() != null) {
-            enforceAccountAndPasswordPolicy(request);
+            try {
+                enforceAccountAndPasswordPolicy(request);
+            } catch (BusinessException ex) {
+                resolver.resolveException(request, response, null, ex);
+                return;
+            }
         }
         filterChain.doFilter(request, response);
     }

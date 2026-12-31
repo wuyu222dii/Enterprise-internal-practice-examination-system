@@ -1,4 +1,4 @@
-const { examDomain } = require('../../utils/examLabels')
+const { examDomain, examStatusHint } = require('../../utils/examLabels')
 const app = getApp()
 
 Page({
@@ -26,6 +26,7 @@ Page({
             ...t,
             id: t.id || t.examId,
             domain: examDomain(t),
+            statusHint: examStatusHint(t),
           }))
           this.setData({ tasks })
         } else {

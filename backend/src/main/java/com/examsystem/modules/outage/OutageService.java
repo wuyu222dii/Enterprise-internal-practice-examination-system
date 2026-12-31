@@ -16,15 +16,17 @@ import com.examsystem.modules.outage.entity.OutageProposal;
 import com.examsystem.modules.outage.repository.OutageEventRepository;
 import com.examsystem.modules.outage.repository.OutageProposalRepository;
 import com.examsystem.security.SecurityUtils;
-import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.env.Environment;
+import org.springframework.scheduling.annotation.Scheduled;
+import com.examsystem.modules.exam.repository.ExamPublishedVersionRepository;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
-import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
-import java.time.temporal.ChronoUnit;
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -32,7 +34,6 @@ import java.util.Map;
 @Service
 public class OutageService {
 
-    private static final int COMPENSATION_PAGE_SIZE = 500;
 
     private final OutageEventRepository eventRepository;
     private final OutageProposalRepository proposalRepository;
@@ -40,7 +41,8 @@ public class OutageService {
     private final ExamAttemptRepository attemptRepository;
     private final ExamLifecycleSupport lifecycleSupport;
     private final AuditService auditService;
-    private final int compensationMinutes;
+    private final ExamPublishedVersionRepository versions;
+    private final Environment environment;
 
     public OutageService(
             OutageEventRepository eventRepository,
@@ -49,7 +51,7 @@ public class OutageService {
             ExamAttemptRepository attemptRepository,
             ExamLifecycleSupport lifecycleSupport,
             AuditService auditService,
-            @Value("${exam.outage.compensation-minutes:15}") int compensationMinutes
+            ExamPublishedVersionRepository versions, Environment environment
     ) {
         this.eventRepository = eventRepository;
         this.proposalRepository = proposalRepository;
@@ -57,7 +59,8 @@ public class OutageService {
         this.attemptRepository = attemptRepository;
         this.lifecycleSupport = lifecycleSupport;
         this.auditService = auditService;
-        this.compensationMinutes = compensationMinutes;
+        this.versions = versions;
+        this.environment = environment;
     }
 
     public PageDto<Map<String, Object>> listEvents(int page, int pageSize) {
@@ -78,211 +81,229 @@ public class OutageService {
 
     @Transactional
     public void confirmProposal(String eventId, int version, String note) {
-        requireOutageAuthorized();
-        OutageEvent event = getEventEntity(eventId);
-        OutageProposal proposal = proposalRepository.findByOutageEventIdAndVersion(eventId, version)
-                .orElseThrow(() -> BusinessException.of(ErrorCode.NOT_FOUND, "提案不存在", 404));
-        if (version != event.getLatestProposalVersion()) {
-            throw BusinessException.of(ErrorCode.OPS_PROPOSAL_STALE, "提案版本已过期", 409);
-        }
-        if ("resolved".equals(event.getStatus()) || "confirmed".equals(proposal.getStatus())) {
-            return;
-        }
-        proposal.setStatus("confirmed");
-        proposal.setDecidedBy(SecurityUtils.requirePrincipal().getEmployeeId());
-        proposal.setDecidedAt(Instant.now());
-        proposalRepository.save(proposal);
-        applyProposalCompensation(event, proposal);
-        event.setStatus("resolved");
-        eventRepository.save(event);
-        auditService.log(
-                "outage.confirm",
-                "OutageEvent",
-                eventId,
-                Map.of("status", "detected", "proposalVersion", version),
-                Map.of("status", "resolved", "note", note != null ? note : ""),
-                note
-        );
+        decide(eventId, version, note, true);
     }
 
     @Transactional
     public void rejectProposal(String eventId, int version, String reason) {
-        requireOutageAuthorized();
-        OutageProposal proposal = proposalRepository.findByOutageEventIdAndVersion(eventId, version)
-                .orElseThrow(() -> BusinessException.of(ErrorCode.NOT_FOUND, "提案不存在", 404));
-        proposal.setStatus("rejected");
-        proposal.setDecidedBy(SecurityUtils.requirePrincipal().getEmployeeId());
-        proposal.setDecidedAt(Instant.now());
-        proposalRepository.save(proposal);
-        auditService.log("outage.reject", "OutageEvent", eventId,
-                Map.of("proposalVersion", version), Map.of("status", "rejected"), reason);
+        decide(eventId, version, reason, false);
     }
 
-    @Transactional
-    public Map<String, Object> createEvent(List<String> affectedExamIds) {
+    private void decide(String eventId, int version, String note, boolean accept) {
         requireOutageAuthorized();
-        OutageEvent event = new OutageEvent();
-        event.setId(IdGenerator.newId("out"));
-        event.setStatus("detected");
-        event.setAffectedExamIds(JsonHelper.toJson(affectedExamIds));
-        event.setLatestProposalVersion(1);
-        event.setSource("manual");
-        eventRepository.save(event);
+        if (note == null || note.isBlank()) {
+            throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "请填写复核意见或驳回原因", 422);
+        }
+        OutageEvent event = lockEvent(eventId);
+        if (version != event.getLatestProposalVersion()) throw stale();
+        OutageProposal proposal = proposalRepository.findByOutageEventIdAndVersion(eventId, version)
+                .orElseThrow(this::stale);
+        if (accept && "resolved".equals(event.getStatus()) && "confirmed".equals(proposal.getStatus())) {
+            auditService.log("outage.repeat", "OutageEvent", eventId, null, Map.of("version", version), note);
+            return;
+        }
+        if (!"detected".equals(event.getStatus()) || event.getOpenIntervalEnd() == null
+                || !"pending".equals(proposal.getStatus()) || event.getCandidateStartedAt() == null
+                || !Boolean.FALSE.equals(JsonHelper.toMap(proposal.getProposalJson()).get("editable"))) {
+            throw stale();
+        }
+        List<Exam> remaining = lockExams(JsonHelper.toStringList(event.getAffectedExamIds())).stream()
+                .filter(e -> !"cancelled".equals(e.getLifecycle())).toList();
+        if (remaining.isEmpty() || remaining.stream().anyMatch(e -> !"paused".equals(e.getRunStatus()))) {
+            throw stale();
+        }
+        if (remaining.stream().anyMatch(Exam::isResultLocked)) {
+            throw BusinessException.of(ErrorCode.REP_RESULT_LOCKED, "请先取消所有已锁定场次，再处置其余场次", 409);
+        }
+        Instant now = Instant.now();
+        proposal.setStatus(accept ? "confirmed" : "rejected");
+        proposal.setDecidedBy(SecurityUtils.requirePrincipal().getEmployeeId());
+        proposal.setDecidedAt(now);
+        if (accept) {
+            for (Exam exam : remaining) compensate(exam, event.getCandidateStartedAt(), now);
+            event.setStatus("resolved");
+        }
+        auditService.log(accept ? "outage.confirm" : "outage.reject", "OutageEvent", eventId,
+                Map.of("version", version), Map.of("status", proposal.getStatus(), "decidedAt", now.toString()), note);
+    }
 
-        OutageProposal proposal = new OutageProposal();
-        proposal.setId(IdGenerator.newId("oup"));
-        proposal.setOutageEventId(event.getId());
-        proposal.setVersion(1);
-        proposal.setProposalJson(JsonHelper.toJson(Map.of(
-                "extendMinutes", 15,
-                "editable", true,
-                "source", "manual"
-        )));
-        proposalRepository.save(proposal);
-        auditService.log("outage.create", "OutageEvent", event.getId(), null,
-                Map.of("affectedExamIds", affectedExamIds), null);
-        return eventToDto(event);
+    private BusinessException stale() {
+        return BusinessException.of(ErrorCode.OPS_PROPOSAL_STALE, "提案尚未生成、已过期或已处理，请刷新", 409);
+    }
+
+    // Authenticated test fixture only. Live impact facts are supplied exclusively by the health probe.
+    private void requireInjection() {
+        requireOutageAuthorized();
+        if (!environment.matchesProfiles("local", "test")) {
+            throw BusinessException.of(ErrorCode.OPS_NOT_AUTHORIZED, "正式环境仅允许系统监控触发故障", 403);
+        }
     }
 
     @Transactional
     public void pauseExam(String examId, String reason) {
-        requireOutageAuthorized();
-        Exam exam = examRepository.findById(examId)
-                .orElseThrow(() -> BusinessException.of(ErrorCode.NOT_FOUND, "考试不存在", 404));
-        pauseExamInternal(exam, reason);
+        requireInjection();
+        detectAndPause(List.of(examId), Instant.now(), reason, true, "fixture");
     }
 
-    /**
-     * Health-probe / demo injection: pause the given exams (or every currently open exam),
-     * write an immutable compensation proposal, and skip auto-submit until confirmed.
-     */
     @Transactional
-    public Map<String, Object> detectAndPause(List<String> requestedExamIds, String reason, boolean requireAuth) {
-        if (requireAuth) {
-            requireOutageAuthorized();
+    public Map<String, Object> inject(List<String> requested, Instant start, String reason) {
+        requireInjection();
+        if (start != null && start.isAfter(Instant.now())) {
+            throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "故障开始时间不得晚于当前时间", 422);
         }
-        List<Exam> targets;
-        if (requestedExamIds == null || requestedExamIds.isEmpty()) {
-            targets = examRepository.findByLifecycleAndRunStatus("openForAttempt", "normal");
-        } else {
-            targets = examRepository.findAllById(requestedExamIds);
-        }
-        List<Exam> toPause = targets.stream()
-                .filter(exam -> !"paused".equals(exam.getRunStatus()))
-                .toList();
-        if (toPause.isEmpty()) {
-            return Map.of("status", "noop", "reason", "no open exams to pause");
-        }
-        List<String> examIds = toPause.stream().map(Exam::getId).toList();
-        for (Exam exam : toPause) {
-            pauseExamInternal(exam, reason);
-            lockIfObservationMissed(exam);
-        }
+        return detectAndPause(requested, start == null ? Instant.now() : start, reason, true, "auto");
+    }
 
+    @Transactional
+    public void monitorFailure(Instant start, boolean recovered) {
+        detectAndPause(List.of(), start, "核心服务数据库健康检查失败", recovered, "auto");
+    }
+
+    private Map<String, Object> detectAndPause(List<String> requested, Instant start, String reason,
+                                               boolean recovered, String source) {
+        List<String> ids = requested;
+        if (ids == null || ids.isEmpty()) {
+            ids = new ArrayList<>();
+            for (String state : List.of("openForAttempt", "ended")) {
+                for (Exam exam : examRepository.findByLifecycleAndRunStatus(state, "normal")) {
+                    if (exam.getStopAttemptAt() != null && (start.isBefore(exam.getStopAttemptAt())
+                            || "openForAttempt".equals(state))) ids.add(exam.getId());
+                }
+            }
+        }
+        List<String> affected = new ArrayList<>();
+        for (Exam exam : lockExams(ids)) {
+            if (exam.getPublishedVersionId() == null || "cancelled".equals(exam.getLifecycle())
+                    || exam.isResultLocked() || "paused".equals(exam.getRunStatus())) continue;
+            boolean openingAffected = exam.getStopAttemptAt() != null && start.isBefore(exam.getStopAttemptAt());
+            List<ExamAttempt> attempts = attemptRepository.findByExamId(exam.getId());
+            boolean missedSubmit = attempts.stream().anyMatch(a -> !a.isVoided()
+                    && lifecycleSupport.shouldLockForLateOutage(a) && start.isBefore(a.getExpiresAt()));
+            boolean missedDisclosure = openingAffected && attemptRepository.existsByExamIdAndReviewDisclosedAtIsNotNull(exam.getId());
+            if (!openingAffected && !missedSubmit && attempts.stream().noneMatch(a ->
+                    "inProgress".equals(a.getAttemptStatus()) && start.isBefore(a.getExpiresAt()))) continue;
+            affected.add(exam.getId());
+            exam.setRunStatus("paused");
+            auditService.log("exam.pause", "Exam", exam.getId(), Map.of("runStatus", "normal"),
+                    Map.of("runStatus", "paused", "candidateStartedAt", start.toString()), reason);
+            if (missedSubmit || missedDisclosure) {
+                exam.setResultLocked(true);
+                auditService.log("exam.result_locked", "Exam", exam.getId(), Map.of("resultLocked", false),
+                        Map.of("resultLocked", true, "timeout", missedSubmit, "disclosure", missedDisclosure), "OUT-01");
+            }
+        }
+        if (affected.isEmpty()) return Map.of("status", "noop");
         OutageEvent event = new OutageEvent();
         event.setId(IdGenerator.newId("out"));
         event.setStatus("detected");
-        event.setAffectedExamIds(JsonHelper.toJson(examIds));
-        event.setLatestProposalVersion(1);
-        event.setSource("auto");
-        event.setCandidateStartedAt(Instant.now());
-        eventRepository.save(event);
-
-        OutageProposal proposal = new OutageProposal();
-        proposal.setId(IdGenerator.newId("oup"));
-        proposal.setOutageEventId(event.getId());
-        proposal.setVersion(1);
-        proposal.setProposalJson(JsonHelper.toJson(Map.of(
-                "extendMinutes", compensationMinutes,
-                "editable", false,
-                "source", "auto"
-        )));
-        proposalRepository.save(proposal);
+        event.setAffectedExamIds(JsonHelper.toJson(affected));
+        event.setSource(source);
+        event.setCandidateStartedAt(start);
+        event = eventRepository.save(event);
         auditService.log("outage.detect", "OutageEvent", event.getId(), null,
-                Map.of("affectedExamIds", examIds, "source", "auto"), reason);
+                Map.of("affectedExamIds", affected, "candidateStartedAt", start.toString(), "source", source), reason);
+        if (recovered) recover(event);
         return eventToDto(event);
     }
 
-    private void lockIfObservationMissed(Exam exam) {
-        boolean missed = attemptRepository.findByExamId(exam.getId()).stream()
-                .anyMatch(lifecycleSupport::shouldLockForLateOutage);
-        if (!missed || exam.isResultLocked()) {
+    private void recover(OutageEvent event) {
+        if (event.getOpenIntervalEnd() == null) {
+            event.setOpenIntervalEnd(Instant.now());
+            auditService.log("outage.recovered", "OutageEvent", event.getId(), null,
+                    Map.of("recoveredAt", event.getOpenIntervalEnd().toString()), null);
+        }
+        List<Exam> remaining = examRepository.findAllById(JsonHelper.toStringList(event.getAffectedExamIds())).stream()
+                .filter(exam -> !"cancelled".equals(exam.getLifecycle())).toList();
+        if (remaining.isEmpty()) {
+            event.setStatus("closed");
+            auditService.log("outage.close", "OutageEvent", event.getId(), null, Map.of("status", "closed"), "全部场次已取消");
             return;
         }
-        exam.setResultLocked(true);
-        examRepository.save(exam);
-        auditService.log(
-                "exam.result_locked",
-                "Exam",
-                exam.getId(),
-                Map.of("resultLocked", false),
-                Map.of("resultLocked", true, "reason", "observation window missed"),
-                "OUT-01"
-        );
+        int version = event.getLatestProposalVersion();
+        if (version > 0 && !proposalRepository.findByOutageEventIdAndVersion(event.getId(), version)
+                .map(p -> "rejected".equals(p.getStatus())).orElse(false)) return;
+        List<String> attempts = remaining.stream().flatMap(exam -> attemptRepository.findByExamId(exam.getId()).stream())
+                .filter(a -> "inProgress".equals(a.getAttemptStatus()) && event.getCandidateStartedAt().isBefore(a.getExpiresAt()))
+                .map(ExamAttempt::getId).toList();
+        OutageProposal proposal = new OutageProposal();
+        proposal.setId(IdGenerator.newId("oup"));
+        proposal.setOutageEventId(event.getId());
+        proposal.setVersion(version + 1);
+        proposal.setProposalJson(JsonHelper.toJson(Map.of(
+                "evidenceVersion", version + 1,
+                "candidateStartedAt", event.getCandidateStartedAt().toString(),
+                "recoveredAt", event.getOpenIntervalEnd().toString(),
+                "examIds", remaining.stream().map(Exam::getId).toList(), "attemptIds", attempts,
+                "estimatedSeconds", seconds(event.getCandidateStartedAt(), Instant.now()),
+                "editable", false, "source", event.getSource())));
+        proposalRepository.save(proposal);
+        event.setLatestProposalVersion(version + 1);
+        auditService.log(version == 0 ? "outage.proposal" : "outage.review", "OutageEvent", event.getId(), null,
+                Map.of("version", version + 1, "affectedAttempts", attempts.size()), null);
     }
 
-    private void pauseExamInternal(Exam exam, String reason) {
-        String previous = exam.getRunStatus();
-        if ("paused".equals(previous)) {
-            return;
-        }
-        exam.setRunStatus("paused");
-        examRepository.save(exam);
-        auditService.log("exam.pause", "Exam", exam.getId(),
-                Map.of("runStatus", previous), Map.of("runStatus", "paused"), reason);
-    }
-
-    private void applyProposalCompensation(OutageEvent event, OutageProposal proposal) {
-        Map<String, Object> proposalData = JsonHelper.toMap(proposal.getProposalJson());
-        int extendMinutes = proposalData.get("extendMinutes") instanceof Number number
-                ? number.intValue()
-                : 15;
-        List<String> examIds = JsonHelper.toStringList(event.getAffectedExamIds());
-        Instant now = Instant.now();
-        for (String examId : examIds) {
-            examRepository.findById(examId).ifPresent(exam -> {
-                exam.setRunStatus("normal");
-                Instant base = exam.getStopAttemptAt() != null ? exam.getStopAttemptAt() : now;
-                exam.setStopAttemptAt(base.plus(extendMinutes, ChronoUnit.MINUTES));
-                examRepository.save(exam);
-                extendInProgressAttempts(examId, extendMinutes);
-            });
+    @Transactional
+    public void healthy() {
+        for (String id : eventRepository.pendingEventIds()) {
+            OutageEvent locked = lockEvent(id);
+            if ("detected".equals(locked.getStatus()) && locked.getCandidateStartedAt() != null) recover(locked);
         }
     }
 
-    /**
-     * Only in-progress attempts are fetched, page by page, so compensating a 2,000-person exam never
-     * loads its full attempt history.
-     */
-    private void extendInProgressAttempts(String examId, int extendMinutes) {
-        int pageIndex = 0;
-        Page<ExamAttempt> page;
-        do {
-            page = attemptRepository.findByExamIdAndAttemptStatus(
-                    examId, "inProgress", PageRequest.of(pageIndex, COMPENSATION_PAGE_SIZE, Sort.by("id")));
-            for (ExamAttempt attempt : page.getContent()) {
-                attempt.setExpiresAt(attempt.getExpiresAt().plus(extendMinutes, ChronoUnit.MINUTES));
-                attempt.setCompensationSeconds(attempt.getCompensationSeconds() + extendMinutes * 60);
-            }
-            attemptRepository.saveAll(page.getContent());
-            attemptRepository.flush();
-            pageIndex++;
-        } while (page.hasNext());
+    // Test/local profiles can run without the probe. Only revisit intervals already sealed by the monitor.
+    @Scheduled(fixedDelayString = "${exam.outage.probe-interval-ms:5000}")
+    @Transactional
+    public void reviewSealedEvents() {
+        for (String id : eventRepository.pendingEventIds()) {
+            OutageEvent locked = lockEvent(id);
+            if ("detected".equals(locked.getStatus()) && locked.getOpenIntervalEnd() != null) recover(locked);
+        }
+    }
+
+    private void compensate(Exam exam, Instant start, Instant restored) {
+        Instant published = versions.findById(exam.getPublishedVersionId()).orElseThrow().getPublishedAt();
+        Instant originalStop = exam.getStopAttemptAt();
+        int openingSeconds = 0;
+        if (originalStop != null && start.isBefore(originalStop)) {
+            Instant from = start.isAfter(published) ? start : published;
+            if (exam.getOpenStartAt() != null && exam.getOpenStartAt().isAfter(from)) from = exam.getOpenStartAt();
+            openingSeconds = seconds(from, restored);
+            exam.setStopAttemptAt(originalStop.plusSeconds(openingSeconds));
+            if (restored.isBefore(exam.getStopAttemptAt())) exam.setLifecycle("openForAttempt");
+        }
+        Map<String, Integer> adjustments = new HashMap<>();
+        for (ExamAttempt attempt : attemptRepository.findByExamId(exam.getId())) {
+            if (!"inProgress".equals(attempt.getAttemptStatus()) || !start.isBefore(attempt.getExpiresAt())) continue;
+            int extension = seconds(start.isAfter(attempt.getStartedAt()) ? start : attempt.getStartedAt(), restored);
+            attempt.setExpiresAt(attempt.getExpiresAt().plusSeconds(extension));
+            attempt.setCompensationSeconds(attempt.getCompensationSeconds() + extension);
+            adjustments.put(attempt.getId(), extension);
+        }
+        exam.setRunStatus("normal");
+        auditService.log("exam.resume", "Exam", exam.getId(), Map.of("runStatus", "paused"),
+                Map.of("restoredAt", restored.toString(), "openingSeconds", openingSeconds, "attemptSeconds", adjustments), null);
+    }
+
+    private int seconds(Instant from, Instant to) {
+        Duration duration = Duration.between(from, to);
+        return duration.isNegative() ? 0 : Math.toIntExact(duration.getSeconds() + (duration.getNano() > 0 ? 1 : 0));
+    }
+
+    private OutageEvent lockEvent(String id) {
+        return eventRepository.findLockedById(id)
+                .orElseThrow(() -> BusinessException.of(ErrorCode.NOT_FOUND, "故障事件不存在", 404));
+    }
+
+    private List<Exam> lockExams(List<String> ids) {
+        return ids.stream().distinct().sorted().map(examRepository::findLockedById)
+                .flatMap(java.util.Optional::stream).toList();
     }
 
     private void requireOutageAuthorized() {
         var principal = SecurityUtils.requirePrincipal();
-        if (!principal.isAdmin() && !principal.isHasOutageDisposition()) {
+        if (!principal.isAdmin() || !principal.isHasOutageDisposition()) {
             throw BusinessException.of(ErrorCode.OPS_NOT_AUTHORIZED, "无故障处置权限", 403);
         }
-    }
-
-    private boolean boolEditable(OutageProposal proposal) {
-        Object parsed = JsonHelper.parse(proposal.getProposalJson());
-        if (parsed instanceof Map<?, ?> map && map.get("editable") instanceof Boolean editable) {
-            return editable;
-        }
-        return true;
     }
 
     private OutageEvent getEventEntity(String id) {
@@ -297,6 +318,16 @@ public class OutageService {
         dto.put("affectedExamIds", JsonHelper.toStringList(event.getAffectedExamIds()));
         dto.put("latestProposalVersion", event.getLatestProposalVersion());
         dto.put("source", event.getSource());
+        dto.put("candidateStartedAt", event.getCandidateStartedAt());
+        dto.put("openIntervalEnd", event.getOpenIntervalEnd());
+        dto.put("lockedExamIds", examRepository.findAllById(JsonHelper.toStringList(event.getAffectedExamIds())).stream()
+                .filter(e -> e.isResultLocked() && !"cancelled".equals(e.getLifecycle())).map(Exam::getId).toList());
+        String phase = event.getStatus();
+        if ("detected".equals(phase) && event.getOpenIntervalEnd() != null) {
+            phase = proposalRepository.findByOutageEventIdAndVersion(event.getId(), event.getLatestProposalVersion())
+                    .map(p -> "rejected".equals(p.getStatus()) ? "underReview" : "awaitingConfirmation").orElse("detected");
+        }
+        dto.put("phase", phase);
         dto.put("createdAt", event.getCreatedAt());
         return dto;
     }
@@ -307,7 +338,7 @@ public class OutageService {
         dto.put("version", proposal.getVersion());
         dto.put("status", proposal.getStatus());
         dto.put("proposal", JsonHelper.parse(proposal.getProposalJson()));
-        dto.put("editable", boolEditable(proposal));
+        dto.put("editable", false);
         dto.put("decidedAt", proposal.getDecidedAt());
         return dto;
     }

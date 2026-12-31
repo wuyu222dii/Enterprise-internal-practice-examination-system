@@ -2,103 +2,150 @@ package com.examsystem.modules.auth;
 
 import com.examsystem.common.BusinessException;
 import com.examsystem.common.ErrorCode;
-import com.examsystem.common.IdGenerator;
-import com.examsystem.common.LogSanitizer;
 import com.examsystem.modules.auth.sms.SmsGateway;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
-import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.core.env.Environment;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
 
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.temporal.ChronoUnit;
-import java.util.concurrent.ThreadLocalRandom;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.List;
+import java.util.Locale;
+import java.util.UUID;
 
 @Service
 @Profile("!test")
 public class RedisSmsVerificationService implements SmsVerificationService {
-
-    private static final Logger log = LoggerFactory.getLogger(RedisSmsVerificationService.class);
-    private static final Duration CODE_TTL = Duration.ofMinutes(5);
     private static final Duration TOKEN_TTL = Duration.ofMinutes(10);
-    private static final Duration RATE_LIMIT = Duration.ofMinutes(1);
+    private static final SecureRandom RANDOM = new SecureRandom();
+    // Cooldown and daily quota are per phone across all purposes. All keys share one Redis hash slot.
+    private static final DefaultRedisScript<Long> RESERVE = new DefaultRedisScript<>("""
+            if redis.call('EXISTS', KEYS[1]) == 1 or tonumber(redis.call('GET', KEYS[2]) or '0') >= 5 then
+                return 0
+            end
+            redis.call('SET', KEYS[1], '1', 'EX', 60)
+            redis.call('INCR', KEYS[2])
+            redis.call('EXPIREAT', KEYS[2], ARGV[1])
+            return 1
+            """, Long.class);
+    private static final DefaultRedisScript<Long> VERIFY = new DefaultRedisScript<>("""
+            local expected = redis.call('HGET', KEYS[1], 'digest')
+            if not expected then return 0 end
+            if expected == ARGV[1] then
+                redis.call('DEL', KEYS[1])
+                return 1
+            end
+            if redis.call('HINCRBY', KEYS[1], 'failures', 1) >= 5 then
+                redis.call('DEL', KEYS[1])
+            end
+            return 0
+            """, Long.class);
+    private static final DefaultRedisScript<Long> ISSUE = new DefaultRedisScript<>("""
+            redis.call('HSET', KEYS[1], 'digest', ARGV[1], 'failures', 0)
+            return redis.call('EXPIRE', KEYS[1], 300)
+            """, Long.class);
 
-    private static final String MOCK_CODE = "123456";
+    private final StringRedisTemplate redis;
+    private final SmsGateway gateway;
+    private final boolean mock;
+    private final SecretKeySpec key;
 
-    private final RedisTemplate<String, String> redisTemplate;
-    private final SmsGateway smsGateway;
-    private final String smsProvider;
-
-    public RedisSmsVerificationService(
-            RedisTemplate<String, String> redisTemplate,
-            SmsGateway smsGateway,
-            @Value("${exam.sms.provider:mock}") String smsProvider
-    ) {
-        this.redisTemplate = redisTemplate;
-        this.smsGateway = smsGateway;
-        this.smsProvider = smsProvider;
+    public RedisSmsVerificationService(StringRedisTemplate redis, SmsGateway gateway, Environment environment,
+            @Value("${exam.sms.provider:mock}") String provider,
+            @Value("${EXAM_SMS_HMAC_KEY:}") String keyBase64) {
+        this.redis = redis;
+        this.gateway = gateway;
+        this.mock = "mock".equalsIgnoreCase(provider);
+        String[] profiles = environment.getActiveProfiles();
+        boolean local = profiles.length > 0 && Arrays.stream(profiles).allMatch("local"::equals);
+        byte[] secret = Base64.getDecoder().decode(keyBase64.trim());
+        if (local && secret.length == 0) {
+            secret = new byte[32];
+            RANDOM.nextBytes(secret);
+        }
+        this.key = secret.length == 32 && (local || !mock) ? new SecretKeySpec(secret, "HmacSHA256") : null;
     }
 
     @Override
-    public void sendCode(String phone, String purpose) {
-        String rateKey = "sms:rate:" + phone;
-        if (Boolean.TRUE.equals(redisTemplate.hasKey(rateKey))) {
-            throw BusinessException.of(ErrorCode.AUTH_SMS_RATE_LIMITED, "发送过于频繁，请稍后再试", 429);
+    public void sendCode(String phone, String purpose, String employeeId) {
+        String prefix = prefix(phone);
+        ZonedDateTime now = ZonedDateTime.now(ZoneId.of("Asia/Shanghai"));
+        long midnight = now.toLocalDate().plusDays(1).atStartOfDay(now.getZone()).toEpochSecond();
+        Long reserved = redis.execute(RESERVE, List.of(prefix + "rate", prefix + "daily:" + now.toLocalDate()),
+                Long.toString(midnight));
+        if (!Long.valueOf(1L).equals(reserved)) {
+            throw SmsVerificationService.rateLimited();
         }
-        String code = isMockProvider()
-                ? MOCK_CODE
-                : String.format("%06d", ThreadLocalRandom.current().nextInt(1_000_000));
-        redisTemplate.opsForValue().set(codeKey(phone, purpose), code, CODE_TTL);
-        redisTemplate.opsForValue().set(rateKey, "1", RATE_LIMIT);
-        smsGateway.send(phone, purpose, code);
-        if (isMockProvider()) {
-            log.info("SMS mock code={} phone={} purpose={}", MOCK_CODE, LogSanitizer.maskPhone(phone), purpose);
-        } else {
-            log.info("SMS dispatched phone={} purpose={}", LogSanitizer.maskPhone(phone), purpose);
+        // Reserve identical limits for unknown numbers without issuing a code or contacting a provider.
+        if (employeeId == null) {
+            return;
         }
-    }
-
-    private boolean isMockProvider() {
-        return smsProvider == null || smsProvider.isBlank() || "mock".equalsIgnoreCase(smsProvider);
-    }
-
-    @Override
-    public VerificationResult verifyCode(String phone, String code, String purpose) {
-        String stored = redisTemplate.opsForValue().get(codeKey(phone, purpose));
-        if (stored == null || !stored.equals(code)) {
-            throw BusinessException.of(ErrorCode.AUTH_INVALID_CREDENTIALS, "验证码无效或已过期", 401);
+        String code = mock ? "123456" : String.format(Locale.ROOT, "%06d", RANDOM.nextInt(1_000_000));
+        String subject = subject(phone, purpose, employeeId);
+        String codeKey = prefix + "code:" + purpose;
+        redis.execute(ISSUE, List.of(codeKey), tag(subject + ":" + code));
+        try {
+            gateway.send(phone, purpose, code);
+        } catch (RuntimeException ex) {
+            redis.delete(codeKey);
+            throw BusinessException.of(ErrorCode.INTERNAL_ERROR, "短信服务暂不可用，请稍后再试", 503);
         }
-        redisTemplate.delete(codeKey(phone, purpose));
-        String token = IdGenerator.newId("vrf");
-        Instant expiresAt = Instant.now().plus(TOKEN_TTL);
-        redisTemplate.opsForValue().set(
-                tokenKey(token),
-                phone + "|" + purpose,
-                TOKEN_TTL
-        );
-        return new VerificationResult(token, expiresAt, phone, purpose);
     }
 
     @Override
-    public VerificationResult consumeVerificationToken(String token) {
-        String value = redisTemplate.opsForValue().get(tokenKey(token));
-        if (value == null) {
-            throw BusinessException.of(ErrorCode.AUTH_INVALID_CREDENTIALS, "验证令牌无效或已过期", 401);
+    public VerificationResult verifyCode(String phone, String code, String purpose, String employeeId) {
+        String subject = subject(phone, purpose, employeeId);
+        Long valid = redis.execute(VERIFY, List.of(prefix(phone) + "code:" + purpose), tag(subject + ":" + code));
+        if (!Long.valueOf(1L).equals(valid)) {
+            throw SmsVerificationService.invalidCode();
         }
-        redisTemplate.delete(tokenKey(token));
-        String[] parts = value.split("\\|", 2);
-        return new VerificationResult(token, Instant.now().plus(TOKEN_TTL.toMinutes(), ChronoUnit.MINUTES),
-                parts[0], parts.length > 1 ? parts[1] : "");
+        String token = "vrf_" + UUID.randomUUID();
+        redis.opsForValue().set(tokenKey(token), subject, TOKEN_TTL);
+        return new VerificationResult(token, Instant.now().plus(TOKEN_TTL));
     }
 
-    private String codeKey(String phone, String purpose) {
-        return "sms:code:" + phone + ":" + purpose;
+    @Override
+    public void consumeVerificationToken(String token, String phone, String purpose, String employeeId) {
+        String stored = redis.opsForValue().getAndDelete(tokenKey(token));
+        if (stored == null || employeeId == null || !stored.equals(subject(phone, purpose, employeeId))) {
+            throw SmsVerificationService.invalidCode();
+        }
+    }
+
+    private String subject(String phone, String purpose, String employeeId) {
+        return tag("subject:" + employeeId + ":" + purpose + ":" + phone);
+    }
+
+    private String prefix(String phone) {
+        return "sms:{" + tag("phone:" + phone) + "}:";
     }
 
     private String tokenKey(String token) {
-        return "sms:token:" + token;
+        return "sms:token:" + tag("token:" + token);
+    }
+
+    private String tag(String input) {
+        if (key == null) {
+            throw BusinessException.of(ErrorCode.INTERNAL_ERROR, "短信服务未正确配置，请联系管理员", 503);
+        }
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(key);
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(mac.doFinal(input.getBytes(StandardCharsets.UTF_8)));
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException("短信校验服务不可用");
+        }
     }
 }

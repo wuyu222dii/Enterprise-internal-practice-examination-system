@@ -13,6 +13,14 @@
 
 BEGIN;
 
+-- Direct SQL fixtures cannot safely populate fields once application encryption is enabled.
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM field_encryption_state WHERE key_check IS NOT NULL) THEN
+        RAISE EXCEPTION 'Load synthetic fixtures only into an isolated local database before enabling EXAM_FIELD_KEY';
+    END IF;
+END $$;
+
 DELETE FROM exam_results WHERE exam_attempt_id IN (
     SELECT id FROM exam_attempts WHERE exam_id = :'exam_id' AND id LIKE 'eat_cap%');
 DELETE FROM exam_answers WHERE exam_attempt_id IN (
@@ -44,6 +52,13 @@ CROSS JOIN generate_series(1, 2000) AS emp
 CROSS JOIN generate_series(1, 10) AS n
 WHERE e.id = :'exam_id';
 
+-- Include 100 scored answers per attempt so export exercises real answer counting.
+WITH details AS MATERIALIZED (
+    SELECT score, jsonb_agg(jsonb_build_object('userAnswer', CASE WHEN item <= score THEN '["B"]'::jsonb
+        WHEN item = 100 THEN '[]'::jsonb ELSE '["A"]'::jsonb END, 'isCorrect', item <= score,
+        'answerVersion', 1, 'itemOrder', item) ORDER BY item) AS payload
+    FROM generate_series(50,99) AS score CROSS JOIN generate_series(1,100) AS item GROUP BY score
+)
 INSERT INTO exam_results (id, exam_attempt_id, total_score, max_score, passed, detail_json, official_valid)
 SELECT
     'ers_cap_' || emp || '_' || n,
@@ -51,10 +66,11 @@ SELECT
     (50 + (emp + n) % 50)::numeric,
     100,
     ((50 + (emp + n) % 50) >= 60),
-    '[]'::jsonb,
+    payload,
     TRUE
 FROM generate_series(1, 2000) AS emp
-CROSS JOIN generate_series(1, 10) AS n;
+CROSS JOIN generate_series(1, 10) AS n
+JOIN details ON score = 50 + (emp + n) % 50;
 
 COMMIT;
 

@@ -14,6 +14,6 @@ public class LoggingSmsGateway implements SmsGateway {
 
     @Override
     public void send(String phone, String purpose, String code) {
-        log.info("[SMS Mock] phone={} purpose={} code={}", LogSanitizer.maskPhone(phone), purpose, code);
+        log.info("[SMS Mock] phone={} purpose={}", LogSanitizer.maskPhone(phone), purpose);
     }
 }

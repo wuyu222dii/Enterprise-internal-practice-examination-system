@@ -1,10 +1,13 @@
 package com.examsystem.modules.exam;
 
 import com.examsystem.common.ApiResponse;
+import com.examsystem.common.BusinessException;
+import com.examsystem.common.ErrorCode;
 import com.examsystem.common.IdempotencyService;
 import com.examsystem.common.MetaFactory;
 import com.examsystem.modules.exam.dto.SaveAnswerRequest;
 import com.examsystem.modules.exam.dto.SaveAnswerResponse;
+import com.examsystem.security.SecurityUtils;
 import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -13,11 +16,11 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
-import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.Collections;
 import java.util.Map;
+import java.util.concurrent.Semaphore;
 
 @RestController
 public class AttemptController {
@@ -25,6 +28,8 @@ public class AttemptController {
     private final ExamService examService;
     private final IdempotencyService idempotencyService;
     private final MetaFactory metaFactory;
+    // Bound concurrent paper creation before borrowing connections needed by answer saves.
+    private final Semaphore openingSlots = new Semaphore(8, true);
 
     public AttemptController(ExamService examService, IdempotencyService idempotencyService, MetaFactory metaFactory) {
         this.examService = examService;
@@ -35,18 +40,17 @@ public class AttemptController {
     @PostMapping("/exams/{id}/attempts")
     public ResponseEntity<ApiResponse<Map<String, Object>>> startAttempt(
             @PathVariable String id,
-            @RequestHeader("Idempotency-Key") String idempotencyKey
-    ) {
+            @RequestHeader("Idempotency-Key") String idempotencyKey,
+            @RequestBody(required = false) Map<String, Object> body
+    ) throws InterruptedException {
+        if (body != null && !body.isEmpty()) {
+            throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "开卷不接受自定义参数", 422);
+        }
+        openingSlots.acquire();
         try {
-            Map<String, Object> result = idempotencyService.execute(
-                    idempotencyKey,
-                    "exam:start:" + id,
-                    Map.class,
-                    () -> examService.startAttempt(id)
-            );
-            return ResponseEntity.ok(ApiResponse.ok(result, metaFactory.build()));
-        } catch (ExamService.AttemptResumeException ex) {
-            return ResponseEntity.ok(ApiResponse.ok(ex.getResponse(), metaFactory.build()));
+            return ResponseEntity.ok(ApiResponse.ok(examService.startAttempt(id, idempotencyKey), metaFactory.build()));
+        } finally {
+            openingSlots.release();
         }
     }
 
@@ -75,8 +79,11 @@ public class AttemptController {
             @RequestHeader("Idempotency-Key") String idempotencyKey,
             @RequestBody(required = false) Map<String, String> body
     ) {
-        String reason = body != null ? body.get("reason") : "manual";
-        idempotencyService.execute(idempotencyKey, "exam:submit:" + id, Object.class, () -> {
+        if (body != null && body.keySet().stream().anyMatch(key -> !"reason".equals(key))) {
+            throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "交卷仅允许指定提交原因", 422);
+        }
+        String reason = body != null ? body.getOrDefault("reason", "manual") : "manual";
+        idempotencyService.execute(idempotencyKey, "exam:submit:" + id + ":" + SecurityUtils.getCurrentEmployeeId(), Object.class, () -> {
             examService.submitAttempt(id, reason);
             return Collections.emptyMap();
         });

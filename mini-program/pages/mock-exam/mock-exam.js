@@ -1,312 +1,220 @@
+const { request } = require('../../utils/learning')
 const app = getApp()
 
 Page({
   data: {
-    attemptId: '',
-    paper: null,
-    currentIndex: 0,
-    currentItem: null,
-    selectedKeys: [],
-    displayOptions: [],
-    isEssay: false,
-    essayText: '',
-    answerVersions: {},
-    remainingSeconds: 0,
-    loading: false,
-    submitting: false,
-    submitted: false,
-    error: '',
+    attemptId: '', paper: null, currentIndex: 0, currentItem: null,
+    selectedKeys: [], displayOptions: [], isEssay: false, essayText: '',
+    remainingSeconds: 0, loading: true, submitting: false, submitted: false, error: '', saveStatus: '',
   },
 
-  timer: null,
-  saveTimer: null,
-
   onLoad(options) {
-    if (!app.requireAccess()) {
+    if (!app.requireAccess()) return
+    if (!options.id) {
+      this.setData({ error: '缺少模拟 ID', loading: false })
       return
     }
-    const attemptId = options.id
-    if (!attemptId) {
-      this.setData({ error: '缺少模拟 ID' })
-      return
-    }
-    this.setData({ attemptId })
-    this.loadPaper()
+    this.setData({ attemptId: options.id })
+    this.path = '/mock/attempts/' + options.id
+    this.submitKey = app.newIdempotencyKey()
+    this.answers = {}
+    this.versions = {}
+    this.pending = {}
+    this.load()
+  },
+
+  onShow() {
+    if (this.data.paper && !this.data.submitted) this.syncTiming()
   },
 
   onUnload() {
-    if (this.timer) {
-      clearInterval(this.timer)
-    }
-    if (this.saveTimer) {
-      clearTimeout(this.saveTimer)
-    }
+    this.disposed = true
+    clearInterval(this.timer)
   },
 
-  loadPaper() {
+  async load() {
     this.setData({ loading: true, error: '' })
-    wx.request({
-      url: `${app.globalData.apiBase}/mock/attempts/${this.data.attemptId}/paper`,
-      header: app.authHeader(),
-      success: (res) => {
-        if (res.statusCode === 200 && res.data?.data?.items) {
-          const paper = res.data.data
-          const currentItem = paper.items[0] || null
-          this.setData({
-            paper,
-            currentItem,
-            isEssay: currentItem?.type === 'essay',
-            essayText: '',
-            displayOptions: this.buildOptions(currentItem, []),
-          })
-          this.loadTiming()
-        } else {
-          this.setData({ error: res.data?.error?.message || '加载试卷失败' })
-        }
-      },
-      fail: () => {
-        this.setData({ error: '网络错误' })
-      },
-      complete: () => {
-        this.setData({ loading: false })
-      },
-    })
-  },
-
-  loadTiming() {
-    wx.request({
-      url: `${app.globalData.apiBase}/mock/attempts/${this.data.attemptId}`,
-      header: app.authHeader(),
-      success: (res) => {
-        if (res.statusCode === 200 && res.data?.data?.timing) {
-          this.setData({ remainingSeconds: res.data.data.timing.remainingSeconds || 0 })
-          this.startTimer()
-        }
-      },
-    })
-  },
-
-  startTimer() {
-    if (this.timer) clearInterval(this.timer)
-    this.timer = setInterval(() => {
-      const sec = this.data.remainingSeconds - 1
-      if (sec <= 0) {
-        clearInterval(this.timer)
-        this.onSubmitExam()
-        return
+    try {
+      const detail = await request(this.path)
+      if (detail.status !== 'in_progress') return this.review()
+      this.clock(detail.timing)
+      const paper = await request(this.path + '/paper')
+      if (this.disposed) return
+      for (const answer of detail.confirmedAnswers || []) {
+        this.answers[answer.itemId] = answer.answer
+        this.versions[answer.itemId] = answer.confirmedVersion
       }
-      this.setData({ remainingSeconds: sec })
-    }, 1000)
+      this.setData({ paper })
+      this.showQuestion(0)
+      this.tick()
+      this.timer = setInterval(() => this.tick(), 1000)
+    } catch (err) {
+      this.setData({ error: err.message })
+    } finally {
+      this.setData({ loading: false })
+    }
   },
 
-  formatTime(seconds) {
-    const m = Math.floor(seconds / 60)
-    const s = seconds % 60
-    return `${m}:${s < 10 ? '0' : ''}${s}`
+  async syncTiming() {
+    try {
+      const detail = await request(this.path)
+      if (detail.status !== 'in_progress') return this.review()
+      this.clock(detail.timing)
+      this.tick()
+    } catch (err) {
+      this.setData({ error: err.message })
+    }
   },
 
-  isMultiple(type) {
-    return type === 'multipleChoice'
+  clock(timing) {
+    this.deadline = Date.now() + Date.parse(timing.expiresAt) - Date.parse(timing.serverNow)
   },
 
-  isEssay(type) {
-    return type === 'essay'
+  tick() {
+    if (this.disposed || this.data.submitted) return
+    const remainingSeconds = Math.max(0, Math.ceil((this.deadline - Date.now()) / 1000))
+    this.setData({ remainingSeconds })
+    if (!remainingSeconds && !this.data.submitting) {
+      clearInterval(this.timer)
+      this.syncExpiry()
+    }
   },
 
-  optionKey(opt) {
-    return opt.key || opt.label || opt.id
+  async syncExpiry() {
+    // Only the server decides whether time is up. A device clock jump must never submit a live attempt.
+    this.setData({ submitting: true })
+    try {
+      const detail = await request(this.path)
+      if (detail.status !== 'in_progress') return this.review()
+      this.clock(detail.timing)
+      this.timer = setInterval(() => this.tick(), 1000)
+    } catch (err) {
+      this.setData({ error: '正在等待服务端确认交卷，请重试' })
+    } finally {
+      this.setData({ submitting: false })
+    }
   },
 
-  buildOptions(item, selectedKeys) {
-    const selected = new Set(selectedKeys || [])
-    return (item?.options || []).map((opt) => {
-      const key = this.optionKey(opt)
-      const isSelected = selected.has(key)
-      return { ...opt, key, selected: isSelected, state: isSelected ? 'selected' : '' }
+  showQuestion(currentIndex) {
+    const currentItem = this.data.paper?.items[currentIndex]
+    if (!currentItem) return
+    const id = currentItem.itemId
+    const selectedKeys = this.answers[id] || []
+    const displayOptions = (currentItem.options || []).map((opt) => {
+      const key = opt.key || opt.label || opt.id
+      return { ...opt, key, state: selectedKeys.includes(key) ? 'selected' : '' }
     })
-  },
-
-  applySelection(selectedKeys) {
     this.setData({
-      selectedKeys,
-      displayOptions: this.buildOptions(this.data.currentItem, selectedKeys),
+      currentItem, currentIndex, selectedKeys, displayOptions, isEssay: currentItem.type === 'essay',
+      essayText: currentItem.type === 'essay' ? selectedKeys[0] || '' : '',
+      saveStatus: this.pending[id]?.status || (this.versions[id] ? '已保存' : '未作答'),
     })
   },
+
+  onPrev() { this.showQuestion(this.data.currentIndex - 1) },
+  onNext() { this.showQuestion(this.data.currentIndex + 1) },
 
   onEssayInput(e) {
-    const text = e.detail.value || ''
-    this.setData({
-      essayText: text,
-      selectedKeys: text.trim() ? [text] : [],
-    })
-    this.scheduleSave()
+    const text = e.detail.value
+    this.change(text.trim() ? [text] : [])
   },
 
   onSelectOption(e) {
     const key = e.currentTarget.dataset.key
+    const keys = this.data.selectedKeys
     if (!key) return
-    const type = this.data.currentItem?.type
-    let next = [key]
-    if (this.isMultiple(type)) {
-      const set = new Set(this.data.selectedKeys)
-      if (set.has(key)) set.delete(key)
-      else set.add(key)
-      next = [...set]
-    }
-    this.applySelection(next)
-    this.scheduleSave()
+    if (this.data.currentItem.type !== 'multipleChoice') return this.change([key])
+    this.change(keys.includes(key) ? keys.filter(k => k !== key) : [...keys, key].sort())
   },
 
-  scheduleSave() {
-    if (this.saveTimer) {
-      clearTimeout(this.saveTimer)
-    }
-    this.saveTimer = setTimeout(() => {
-      this.saveCurrentAnswer()
-    }, 600)
+  change(answer) {
+    if (this.data.submitting || this.data.submitted || Date.now() >= this.deadline) return
+    const id = this.data.currentItem.itemId
+    const answerVersion = (this.versions[id] || 0) + 1
+    this.versions[id] = answerVersion
+    this.answers[id] = answer
+    this.pending[id] = { answer, answerVersion, status: '保存中' }
+    this.showQuestion(this.data.currentIndex)
+    this.persist(id)
   },
 
-  saveCurrentAnswer(callback) {
-    const { currentItem, selectedKeys, attemptId, answerVersions } = this.data
-    if (!currentItem || selectedKeys.length === 0) {
-      if (callback) callback()
-      return
-    }
-    const version = (answerVersions[currentItem.itemId] || 0) + 1
-    wx.request({
-      url: `${app.globalData.apiBase}/mock/attempts/${attemptId}/answers/${currentItem.itemId}`,
-      method: 'PUT',
-      header: {
-        ...app.authHeader(),
-        'Content-Type': 'application/json',
-      },
-      data: {
-        answer: this.isEssay(currentItem.type) ? selectedKeys : [...selectedKeys].sort(),
-        answerVersion: version,
-      },
-      success: (res) => {
-        if (res.statusCode === 200) {
-          const answerVersions = { ...this.data.answerVersions }
-          answerVersions[currentItem.itemId] = version
-          this.setData({ answerVersions })
-        }
-        if (callback) callback()
-      },
-      fail: () => {
-        if (callback) callback()
-      },
-    })
+  persist(id) {
+    const draft = this.pending[id]
+    if (!draft || draft.request) return draft?.request
+    draft.status = '保存中'
+    if (this.data.currentItem.itemId === id) this.setData({ saveStatus: draft.status })
+    draft.request = request(this.path + '/answers/' + id, 'PUT', {
+      answer: draft.answer, answerVersion: draft.answerVersion,
+    }).then((result) => {
+      if (result.saveStatus !== 'saved' || result.confirmedVersion !== draft.answerVersion) throw new Error()
+      if (this.pending[id] !== draft) return
+      delete this.pending[id]
+      if (this.data.currentItem.itemId === id) this.setData({ saveStatus: '已保存' })
+    }).catch(async (err) => {
+      if (this.pending[id] !== draft) return
+      if (err.code === 'ANS_ATTEMPT_TERMINATED') return this.syncTiming()
+      draft.status = '保存失败'
+      if (err.code === 'ANS_VERSION_CONFLICT') {
+        draft.status = '版本冲突'
+        this.setData({ error: '其他页面已修改答案，请重新加载服务器记录后作答。' })
+      }
+      if (this.data.currentItem.itemId === id) this.setData({ saveStatus: draft.status })
+    }).finally(() => { draft.request = null })
+    return draft.request
   },
 
-  onPrev() {
-    if (this.data.currentIndex <= 0) return
-    this.saveCurrentAnswer(() => {
-      const idx = this.data.currentIndex - 1
-      const item = this.data.paper.items[idx]
-      this.setData({
-        currentIndex: idx,
-        currentItem: item,
-        selectedKeys: [],
-        isEssay: item?.type === 'essay',
-        essayText: '',
-        displayOptions: this.buildOptions(item, []),
-      })
-    })
-  },
+  onRetry() { this.persist(this.data.currentItem.itemId) },
 
-  onNext() {
-    const items = this.data.paper?.items || []
-    if (this.data.currentIndex >= items.length - 1) return
-    this.saveCurrentAnswer(() => {
-      const idx = this.data.currentIndex + 1
-      const item = items[idx]
-      this.setData({
-        currentIndex: idx,
-        currentItem: item,
-        selectedKeys: [],
-        isEssay: item?.type === 'essay',
-        essayText: '',
-        displayOptions: this.buildOptions(item, []),
-      })
-    })
-  },
-
-  onSubmitExam() {
-    if (this.data.submitting || this.data.submitted) return
+  onReload() {
     wx.showModal({
-      title: '交卷确认',
-      content: '确定提交模拟考试吗？',
-      success: (res) => {
-        if (res.confirm) {
-          this.doSubmit()
-        }
+      title: '重新加载',
+      content: '将使用服务器已确认的答案，未保存的本地修改会丢失。确定继续吗？',
+      success: ({ confirm }) => {
+        if (confirm) wx.redirectTo({ url: '/pages/mock-exam/mock-exam?id=' + this.data.attemptId })
       },
     })
   },
 
-  doSubmit() {
-    this.setData({ submitting: true })
-    this.saveCurrentAnswer(() => {
-      wx.request({
-        url: `${app.globalData.apiBase}/mock/attempts/${this.data.attemptId}/submit`,
-        method: 'POST',
-        header: {
-          ...app.authHeader(),
-          'Idempotency-Key': app.newIdempotencyKey(),
-        },
-        success: () => {
-          if (this.timer) clearInterval(this.timer)
-          wx.redirectTo({
-            url: `/pages/review/review?kind=mock&id=${this.data.attemptId}`,
-          })
-        },
-        fail: () => {
-          wx.showToast({ title: '交卷失败', icon: 'none' })
-        },
-        complete: () => {
-          this.setData({ submitting: false })
-        },
-      })
-    })
-  },
+  onSubmitExam() { this.confirm(false) },
+  onAbandon() { this.confirm(true) },
 
-  onAbandon() {
-    if (this.data.submitting || this.data.submitted) return
+  confirm(abandon) {
+    if (this.data.submitting || this.data.submitted || !this.data.remainingSeconds) return
     wx.showModal({
-      title: '放弃模拟',
-      content: '放弃后不生成成绩，也无法查看评分。确定放弃吗？',
-      confirmText: '确定放弃',
-      confirmColor: '#DC2626',
-      success: (res) => {
-        if (res.confirm) {
-          this.doAbandon()
-        }
-      },
+      title: abandon ? '放弃模拟' : '交卷确认',
+      content: abandon ? '已保存答案将保留，不评分。确定放弃吗？' : '提交后不可修改，确定交卷吗？',
+      confirmText: abandon ? '确定放弃' : '确定交卷',
+      success: ({ confirm }) => { if (confirm) this.finish(abandon) },
     })
   },
 
-  doAbandon() {
-    this.setData({ submitting: true })
-    wx.request({
-      url: `${app.globalData.apiBase}/mock/attempts/${this.data.attemptId}/abandon`,
-      method: 'POST',
-      header: app.authHeader(),
-      success: (res) => {
-        if (res.statusCode === 200) {
-          if (this.timer) clearInterval(this.timer)
-          wx.redirectTo({
-            url: `/pages/review/review?kind=mock&id=${this.data.attemptId}`,
-          })
-        } else {
-          wx.showToast({ title: res.data?.error?.message || '放弃失败', icon: 'none' })
+  async finish(abandon) {
+    if (this.data.submitting || this.data.submitted) return
+    this.setData({ submitting: true, error: '' })
+    try {
+      if (!abandon) {
+        await Promise.all(Object.keys(this.pending).map(id => this.persist(id)))
+        if (this.data.submitted) return
+        const index = this.data.paper.items.findIndex(item => this.pending[item.itemId])
+        if (index >= 0) {
+          this.showQuestion(index)
+          this.setData({ error: '第 ' + (index + 1) + ' 题尚未保存，请先处理。' })
+          return
         }
-      },
-      fail: () => wx.showToast({ title: '网络错误', icon: 'none' }),
-      complete: () => this.setData({ submitting: false }),
-    })
+      }
+      await request(this.path + (abandon ? '/abandon' : '/submit'), 'POST', {}, abandon ? null : this.submitKey)
+      this.review()
+    } catch (err) {
+      this.setData({ error: err.message })
+    } finally {
+      this.setData({ submitting: false })
+    }
   },
 
-  onBackHome() {
-    wx.navigateBack({ delta: 2 })
+  review() {
+    if (this.disposed || this.data.submitted) return
+    this.setData({ submitted: true })
+    clearInterval(this.timer)
+    wx.redirectTo({ url: '/pages/review/review?kind=mock&id=' + this.data.attemptId })
   },
 })

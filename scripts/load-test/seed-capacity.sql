@@ -1,5 +1,5 @@
--- CAP-01 capacity fixture: 5,000 employees, 50 departments, 10,000 questions,
--- 50,000 candidate versions (5 per question) in a single bank.
+-- CAP-01 capacity fixture: 5,000 employees, 50 departments, 5 banks of 10,000 questions,
+-- 50,000 distinct eligible latest versions (one per question).
 --
 -- Requirement 17.2 forbids measuring the performance targets on a smaller dataset, so every
 -- PERF-01..04 run must happen against this fixture.
@@ -11,6 +11,14 @@
 -- exam must be removed first, which the cleanup block below does.
 
 BEGIN;
+
+-- Direct SQL fixtures cannot safely populate fields once application encryption is enabled.
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM field_encryption_state WHERE key_check IS NOT NULL) THEN
+        RAISE EXCEPTION 'Load synthetic fixtures only into an isolated local database before enabling EXAM_FIELD_KEY';
+    END IF;
+END $$;
 
 -- Cleanup in dependency order so the fixture can be rebuilt between runs.
 DELETE FROM exam_answers WHERE exam_attempt_id IN (SELECT id FROM exam_attempts WHERE exam_id LIKE 'exm_cap%');
@@ -29,8 +37,8 @@ DELETE FROM exams WHERE id LIKE 'exm_cap%';
 DELETE FROM wrong_book_entries WHERE question_version_id LIKE 'qv_cap%';
 DELETE FROM question_versions WHERE id LIKE 'qv_cap%';
 DELETE FROM questions WHERE id LIKE 'q_cap%';
-DELETE FROM categories WHERE question_bank_id = 'qb_cap';
-DELETE FROM question_banks WHERE id = 'qb_cap';
+DELETE FROM categories WHERE question_bank_id IN ('qb_cap', 'qb_cap_1', 'qb_cap_2', 'qb_cap_3', 'qb_cap_4', 'qb_cap_5');
+DELETE FROM question_banks WHERE id IN ('qb_cap', 'qb_cap_1', 'qb_cap_2', 'qb_cap_3', 'qb_cap_4', 'qb_cap_5');
 
 DELETE FROM employees WHERE id LIKE 'emp_cap%';
 DELETE FROM departments WHERE id LIKE 'dept_cap%';
@@ -65,19 +73,19 @@ SET password_hash = '$2a$10$EDmuNZQg5Gx2Eur..7aI2e/gMbowNf3EqcpZ8YRYVWSJxOXL0FeX
 WHERE employee_no = 'ADMIN001';
 
 INSERT INTO question_banks (id, name, status, practice_enabled, mock_enabled)
-VALUES ('qb_cap', '容量压测题库', 'active', TRUE, TRUE);
+SELECT 'qb_cap_' || g, '容量压测题库' || g, 'active', TRUE, TRUE FROM generate_series(1, 5) AS g;
 
 -- 50 categories so the 50 rule lines can each target a distinct slice.
 INSERT INTO categories (id, question_bank_id, name)
-SELECT 'cat_cap_' || g, 'qb_cap', '压测分类' || g
+SELECT 'cat_cap_' || g, 'qb_cap_' || (1 + (g - 1) / 10), '压测分类' || g
 FROM generate_series(1, 50) AS g;
 
--- 10,000 questions spread evenly across the 50 categories.
+-- 50,000 questions spread evenly across the 50 categories.
 INSERT INTO questions (id, question_bank_id, category_id, status)
-SELECT 'q_cap_' || g, 'qb_cap', 'cat_cap_' || (1 + (g - 1) % 50), 'active'
-FROM generate_series(1, 10000) AS g;
+SELECT 'q_cap_' || g, 'qb_cap_' || (1 + (g - 1) % 50 / 10), 'cat_cap_' || (1 + (g - 1) % 50), 'active'
+FROM generate_series(1, 50000) AS g;
 
--- 5 versions per question = 50,000 candidate versions; only the highest version_no is drawn.
+-- Historical versions of the same question do not increase the eligible pool.
 INSERT INTO question_versions (
     id, question_id, version_no, type, stem,
     options_json, standard_answer, explanation, difficulty, default_score, status
@@ -94,7 +102,7 @@ SELECT
     'medium',
     1,
     'active'
-FROM generate_series(1, 10000) AS q, generate_series(1, 5) AS v;
+FROM generate_series(1, 50000) AS q, generate_series(1, 1) AS v;
 
 COMMIT;
 

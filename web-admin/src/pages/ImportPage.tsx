@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { API_BASE, apiFetch, getToken } from '../api/client'
+import { API_BASE, apiDownload, apiFetch, getToken } from '../api/client'
 
 interface QuestionBankDto {
   id: string
   name: string
+  status: string
 }
 
 interface ImportTaskDto {
@@ -14,6 +15,8 @@ interface ImportTaskDto {
   importableCount: number
   errorCount: number
   totalCount?: number
+  fileAvailable: boolean
+  importedCount: number
 }
 
 interface ValidRow {
@@ -22,6 +25,7 @@ interface ValidRow {
   type: string
   stem: string
   difficulty: string
+  defaultScore?: number
   categoryName?: string
   knowledgePointName?: string
 }
@@ -126,18 +130,18 @@ export default function ImportPage() {
   const errorRows = preview?.errorRows ?? []
   const validPages = Math.max(1, Math.ceil(validRows.length / PAGE_SIZE))
   const errorPages = Math.max(1, Math.ceil(errorRows.length / PAGE_SIZE))
-  const pagedValid = useMemo(
-    () => validRows.slice((validPage - 1) * PAGE_SIZE, validPage * PAGE_SIZE),
-    [validRows, validPage],
-  )
-  const pagedErrors = useMemo(
-    () => errorRows.slice((errorPage - 1) * PAGE_SIZE, errorPage * PAGE_SIZE),
-    [errorRows, errorPage],
-  )
+  const pagedValid = validRows.slice((validPage - 1) * PAGE_SIZE, validPage * PAGE_SIZE)
+  const pagedErrors = errorRows.slice((errorPage - 1) * PAGE_SIZE, errorPage * PAGE_SIZE)
 
   async function handleUpload(e: FormEvent) {
     e.preventDefault()
     if (!bankId || !file) return
+    setTask(null)
+    setPreview(null)
+    if (!/\.xlsx$/i.test(file.name) || !file.size || file.size > 10 * 1024 * 1024) {
+      setError('请选择非空且不超过 10 MB 的 .xlsx 文件')
+      return
+    }
     setLoading(true)
     setError('')
     setConfirmed(false)
@@ -178,9 +182,9 @@ export default function ImportPage() {
     setError('')
     try {
       const needsHierarchy = pendingCats.length > 0 || pendingKps.length > 0
-      await apiFetch(`/import/tasks/${task.id}/confirm`, {
+      const { data } = await apiFetch<{ importedCount: number }>(`/import/tasks/${task.id}/confirm`, {
         method: 'POST',
-        headers: { 'Idempotency-Key': crypto.randomUUID() },
+        headers: { 'Idempotency-Key': `import-${task.id}` },
         body: JSON.stringify({
           confirmToken: preview.confirmToken,
           confirmPendingHierarchy: needsHierarchy,
@@ -188,7 +192,7 @@ export default function ImportPage() {
         }),
       })
       setConfirmed(true)
-      setTask({ ...task, status: 'completed' })
+      setTask({ ...task, status: 'completed', importedCount: data.importedCount })
     } catch (err) {
       setError(err instanceof Error ? err.message : '确认失败')
       try {
@@ -220,36 +224,13 @@ export default function ImportPage() {
     }
   }
 
-  async function handleDownloadErrors() {
-    if (!task) return
-    const token = getToken()
-    const response = await fetch(`${API_BASE}/import/tasks/${task.id}/errors`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    })
-    if (!response.ok) return
-    const blob = await response.blob()
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = 'import-errors.xlsx'
-    a.click()
-    URL.revokeObjectURL(url)
-  }
-
-  async function handleDownloadTemplate() {
-    if (!bankId) return
-    const token = getToken()
-    const response = await fetch(`${API_BASE}/import/template?questionBankId=${bankId}`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    })
-    if (!response.ok) return
-    const blob = await response.blob()
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = 'import-template.xlsx'
-    a.click()
-    URL.revokeObjectURL(url)
+  async function download(path: string, filename: string) {
+    setError('')
+    try {
+      await apiDownload(path, filename)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '下载失败')
+    }
   }
 
   const statusLabel = STATUS_LABELS[task?.status ?? preview?.status ?? '']
@@ -263,7 +244,7 @@ export default function ImportPage() {
       && task?.status === 'preview_ready'
       && preview.confirmToken,
   )
-  const canRevalidate = task
+  const canRevalidate = task?.fileAvailable
     && (task.status === 'needs_revalidation' || task.status === 'expired' || task.status === 'preview_ready')
 
   return (
@@ -278,16 +259,20 @@ export default function ImportPage() {
       <section className="card">
         <h2>上传 Excel</h2>
         <p className="page-desc">
-          支持历史题库九列模板（一级科目、题型、题目内容、正确答案）以及分类/题干分列的标准模板。
-          题型可填判断、单选、多选、解答题。题目内容里题干与选项请用 Alt+Enter 换行；解答题只写题干，参考答案写在「正确答案」列。下载模板仍为历史九列。
+          使用标准 .xlsx 模板，最多 1,000 行、10 MB，兼容历史九列模板。请保留表头顺序，不要插入公式、宏或外部链接。
+          单选、多选的选项按 A 到 D 分列。判断题填写“正确”或“错误”，解答题填写参考答案，两者选项留空。难度默认中等，分值默认 1 分。
         </p>
         <form className="inline-form" onSubmit={handleUpload}>
           <label>
             目标题库
-            <select value={bankId} onChange={(e) => setBankId(e.target.value)} required>
+            <select value={bankId} disabled={loading || confirming} onChange={(e) => {
+              setBankId(e.target.value)
+              setTask(null)
+              setPreview(null)
+            }} required>
               <option value="">请选择</option>
               {banks.map((b) => (
-                <option key={b.id} value={b.id}>
+                <option key={b.id} value={b.id} disabled={b.status !== 'active'}>
                   {b.name}
                 </option>
               ))}
@@ -302,10 +287,10 @@ export default function ImportPage() {
               required
             />
           </label>
-          <button type="button" className="btn-text" onClick={handleDownloadTemplate} disabled={!bankId}>
+          <button type="button" className="btn-text" onClick={() => void download(`/import/template?questionBankId=${bankId}`, 'import-template.xlsx')} disabled={!bankId}>
             下载模板
           </button>
-          <button type="submit" className="btn-primary" disabled={loading || !bankId || !file}>
+          <button type="submit" className="btn-primary" disabled={loading || confirming || !bankId || !file}>
             {loading ? '上传中…' : '上传并校验'}
           </button>
         </form>
@@ -319,9 +304,14 @@ export default function ImportPage() {
             {task && ` · 任务 ${task.id} · 状态 ${statusLabel}`}
           </p>
 
-          {preview.errorCount > 0 && (
+          <p>
+            待建分类 {preview.pendingHierarchy?.categories?.length ?? 0} 个，待建知识点 {preview.pendingHierarchy?.knowledgePoints?.length ?? 0} 个。
+            {task?.status === 'completed' && `本次已导入 ${task.importedCount} 题。`}
+            {task?.fileAvailable === false && '文件和错误报告已清理，保留任务摘要。'}
+          </p>
+          {preview.errorCount > 0 && task?.fileAvailable && (
             <p>
-              <button type="button" className="btn-text" onClick={handleDownloadErrors}>
+              <button type="button" className="btn-text" onClick={() => void download(`/import/tasks/${task.id}/errors`, 'import-errors.xlsx')}>
                 下载错误报告
               </button>
             </p>
@@ -329,7 +319,7 @@ export default function ImportPage() {
 
           {canRevalidate && task?.status !== 'completed' && (
             <p>
-              <button type="button" className="btn-text" onClick={() => void handleRevalidate()} disabled={loading}>
+              <button type="button" className="btn-text" onClick={() => void handleRevalidate()} disabled={loading || confirming}>
                 {loading ? '校验中…' : '重新校验'}
               </button>
               {task?.status === 'expired' && '（已过期，不可直接确认）'}
@@ -350,6 +340,7 @@ export default function ImportPage() {
                     <th>题型</th>
                     <th>题干</th>
                     <th>难度</th>
+                    <th>分值</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -357,11 +348,17 @@ export default function ImportPage() {
                     <tr key={`${row.sheetName ?? ''}-${row.rowNum}`}>
                       <td>{row.sheetName ?? '—'}</td>
                       <td>{row.rowNum}</td>
-                      <td>{row.categoryName ?? '—'}</td>
-                      <td>{row.knowledgePointName ?? '—'}</td>
+                      <td>{row.categoryName ?? '—'}
+                        {canConfirm && row.categoryName && preview.pendingHierarchy?.categories?.includes(row.categoryName) && '（待建）'}
+                      </td>
+                      <td>{row.knowledgePointName ?? '—'}
+                        {canConfirm && preview.pendingHierarchy?.knowledgePoints?.some(k =>
+                          k.category === row.categoryName && k.name === row.knowledgePointName) && '（待建）'}
+                      </td>
                       <td>{TYPE_LABELS[row.type] ?? row.type}</td>
-                      <td>{row.stem}</td>
+                      <td className="stem-cell">{row.stem}</td>
                       <td>{DIFFICULTY_LABELS[row.difficulty] ?? row.difficulty}</td>
+                      <td>{row.defaultScore ?? 1}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -464,7 +461,7 @@ export default function ImportPage() {
                 className="btn-primary"
                 onClick={handleConfirm}
                 disabled={
-                  confirming
+                  loading || confirming
                   || (((preview.pendingHierarchy?.categories?.length ?? 0) > 0
                     || (preview.pendingHierarchy?.knowledgePoints?.length ?? 0) > 0)
                     && !hierarchyConfirmed)

@@ -1,13 +1,11 @@
 package com.examsystem.modules.mock;
 
 import com.examsystem.common.ApiResponse;
-import com.examsystem.common.IdempotencyService;
 import com.examsystem.common.MetaFactory;
 import com.examsystem.common.PageDto;
 import com.examsystem.modules.mock.dto.CreateMockAttemptRequest;
 import com.examsystem.modules.mock.dto.SaveAnswerRequest;
 import com.examsystem.modules.mock.dto.SaveAnswerResponse;
-import com.examsystem.security.SecurityUtils;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -21,7 +19,6 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
@@ -30,12 +27,10 @@ import java.util.Map;
 public class MockController {
 
     private final MockService mockService;
-    private final IdempotencyService idempotencyService;
     private final MetaFactory metaFactory;
 
-    public MockController(MockService mockService, IdempotencyService idempotencyService, MetaFactory metaFactory) {
+    public MockController(MockService mockService, MetaFactory metaFactory) {
         this.mockService = mockService;
-        this.idempotencyService = idempotencyService;
         this.metaFactory = metaFactory;
     }
 
@@ -54,12 +49,7 @@ public class MockController {
             @RequestHeader("Idempotency-Key") String idempotencyKey,
             @Valid @RequestBody CreateMockAttemptRequest request
     ) {
-        Map<String, Object> result = idempotencyService.execute(
-                idempotencyKey,
-                "mock:create:" + SecurityUtils.getCurrentEmployeeId(),
-                Map.class,
-                () -> mockService.createAttempt(request)
-        );
+        Map<String, Object> result = mockService.createAttempt(request, idempotencyKey);
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(ApiResponse.ok(result, metaFactory.build()));
     }
@@ -88,17 +78,12 @@ public class MockController {
             @PathVariable String id,
             @RequestHeader("Idempotency-Key") String idempotencyKey
     ) {
-        idempotencyService.execute(idempotencyKey, "mock:submit:" + id, Object.class, () -> {
-            mockService.submit(id);
-            return Collections.emptyMap();
-        });
-        return ApiResponse.ok(Collections.emptyMap(), metaFactory.build());
+        return ApiResponse.ok(mockService.submit(id), metaFactory.build());
     }
 
     @PostMapping("/attempts/{id}/abandon")
     public ApiResponse<Object> abandon(@PathVariable String id) {
-        mockService.abandon(id);
-        return ApiResponse.ok(Collections.emptyMap(), metaFactory.build());
+        return ApiResponse.ok(mockService.abandon(id), metaFactory.build());
     }
 
     @GetMapping("/attempts/{id}/result")

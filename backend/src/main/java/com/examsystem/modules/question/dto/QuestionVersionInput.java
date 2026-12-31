@@ -15,6 +15,12 @@ public record QuestionVersionInput(
         @NotEmpty List<String> standardAnswer,
         String explanation,
         String difficulty,
-        BigDecimal defaultScore
+        BigDecimal defaultScore,
+        String categoryId,
+        String knowledgePointId
 ) {
+    public QuestionVersionInput(String type, String stem, List<Map<String, Object>> options,
+                                List<String> standardAnswer, String explanation, String difficulty, BigDecimal defaultScore) {
+        this(type, stem, options, standardAnswer, explanation, difficulty, defaultScore, null, null);
+    }
 }

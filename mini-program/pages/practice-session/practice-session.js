@@ -1,3 +1,4 @@
+const { endPractice } = require('../../utils/learning')
 const app = getApp()
 
 Page({
@@ -44,7 +45,7 @@ Page({
             session,
             currentIndex: index,
             currentItem,
-            finished: session.status === 'finished',
+            finished: session.status !== 'in_progress',
             selectedKeys: [],
             isEssay: currentItem?.type === 'essay',
             essayText: '',
@@ -101,7 +102,7 @@ Page({
   },
 
   onEssayInput(e) {
-    if (this.data.feedback) return
+    if (this.data.feedback || this.data.submitting) return
     const text = e.detail.value || ''
     this.setData({
       essayText: text,
@@ -110,7 +111,7 @@ Page({
   },
 
   onSelectOption(e) {
-    if (this.data.feedback) return
+    if (this.data.feedback || this.data.submitting) return
     const key = e.currentTarget.dataset.key
     if (!key) return
     const type = this.data.currentItem?.type
@@ -144,7 +145,7 @@ Page({
       },
       data: {
         questionVersionId: currentItem.questionVersionId,
-        answer: selectedKeys.sort(),
+        answer: [...selectedKeys].sort(),
       },
       success: (res) => {
         if (res.statusCode === 200 && res.data?.data) {
@@ -154,6 +155,7 @@ Page({
           }
           this.applySelection(this.data.selectedKeys, fb)
         } else {
+          if (res.statusCode === 409) this.loadSession()
           wx.showToast({ title: res.data?.error?.message || '提交失败', icon: 'none' })
         }
       },
@@ -190,12 +192,21 @@ Page({
       url: `${app.globalData.apiBase}/practice/sessions/${this.data.sessionId}/finish`,
       method: 'POST',
       header: app.authHeader(),
-      success: () => {
+      success: (res) => {
+        if (res.statusCode !== 200) {
+          wx.showToast({ title: res.data?.error?.message || '完成练习失败', icon: 'none' })
+          return
+        }
         wx.redirectTo({
           url: `/pages/review/review?kind=practice&id=${this.data.sessionId}`,
         })
       },
+      fail: () => wx.showToast({ title: '网络错误，请重试', icon: 'none' }),
     })
+  },
+
+  onEnd() {
+    endPractice(this.data.sessionId, () => wx.navigateBack())
   },
 
   onBackHome() {

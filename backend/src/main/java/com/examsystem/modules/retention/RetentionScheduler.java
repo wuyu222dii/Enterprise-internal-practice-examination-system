@@ -14,7 +14,7 @@ public class RetentionScheduler {
         this.retentionService = retentionService;
     }
 
-    @Scheduled(fixedDelayString = "${exam.retention.interval-ms:3600000}")
+    @Scheduled(fixedDelayString = "${exam.retention.interval-ms:60000}")
     public void run() {
         retentionService.purgeExpired();
     }

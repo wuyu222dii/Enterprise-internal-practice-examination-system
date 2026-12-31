@@ -85,13 +85,7 @@ public class ExamLifecycleSupport {
         if ("draft".equals(stored) || "cancelled".equals(stored)) {
             return stored;
         }
-        if ("ended".equals(stored)) {
-            if (exam.getStopAttemptAt() != null && now.isBefore(exam.getStopAttemptAt())) {
-                if (exam.getOpenStartAt() != null && now.isBefore(exam.getOpenStartAt())) {
-                    return "notStarted";
-                }
-                return "openForAttempt";
-            }
+        if ("ended".equals(stored) && exam.getStopAttemptAt() == null) {
             return "ended";
         }
         if (exam.getOpenStartAt() != null && now.isBefore(exam.getOpenStartAt())) {
@@ -131,6 +125,10 @@ public class ExamLifecycleSupport {
         return Math.max(0, Duration.between(now, wrappingEndsAt(exam.getStopAttemptAt())).getSeconds());
     }
 
+    public boolean hasPlatformOutage() {
+        return outageEventRepository.existsByStatusAndSource("detected", "auto");
+    }
+
     public boolean hasPendingOutage(String examId) {
         return outageEventRepository.findByStatus("detected").stream()
                 .anyMatch(event -> JsonHelper.toStringList(event.getAffectedExamIds()).contains(examId));
@@ -146,12 +144,12 @@ public class ExamLifecycleSupport {
     }
 
     public String resultState(Exam exam, Instant now) {
-        if (exam.isResultLocked()) {
-            return "locked";
-        }
         String lifecycle = resolveLifecycle(exam, now);
         if ("cancelled".equals(lifecycle)) {
             return "cancelled";
+        }
+        if (exam.isResultLocked()) {
+            return "locked";
         }
         if ("closing".equals(lifecycle)) {
             return "closing";

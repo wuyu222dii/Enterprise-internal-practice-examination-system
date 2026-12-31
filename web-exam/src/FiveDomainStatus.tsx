@@ -11,7 +11,7 @@ interface DomainInput {
 }
 
 const RESULT_LABEL: Record<string, string> = {
-  available: '可披露',
+  available: '按规则公开',
   closing: '收尾观察',
   locked: '结果锁定',
   cancelled: '已取消',
@@ -19,7 +19,7 @@ const RESULT_LABEL: Record<string, string> = {
 
 export function FiveDomainStatus(props: DomainInput) {
   const run = props.runStatus === 'paused' ? '暂停' : '正常'
-  const result = props.resultLocked
+  const result = props.resultLocked && props.lifecycle !== 'cancelled'
     ? '结果锁定'
     : RESULT_LABEL[props.resultState ?? ''] ?? (props.resultState || '—')
   const attempt =

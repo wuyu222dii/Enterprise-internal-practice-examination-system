@@ -10,6 +10,13 @@ import java.util.List;
 import java.util.Optional;
 
 public interface QuestionVersionRepository extends JpaRepository<QuestionVersion, String> {
+    @Query("""
+            SELECT v FROM QuestionVersion v
+            WHERE v.questionId IN (SELECT q.id FROM Question q WHERE q.questionBankId = :bankId)
+              AND v.versionNo = (SELECT MAX(v2.versionNo) FROM QuestionVersion v2 WHERE v2.questionId = v.questionId)
+            """)
+    List<QuestionVersion> findLatestForImport(@Param("bankId") String bankId);
+
     List<QuestionVersion> findByQuestionIdOrderByVersionNoDesc(String questionId);
 
     Optional<QuestionVersion> findTopByQuestionIdOrderByVersionNoDesc(String questionId);
@@ -49,17 +56,24 @@ public interface QuestionVersionRepository extends JpaRepository<QuestionVersion
             WHERE v.questionId IN (
                     SELECT q.id FROM Question q
                     WHERE q.questionBankId = :bankId AND q.status = 'active'
+                      AND EXISTS (SELECT b.id FROM QuestionBank b WHERE b.id = :bankId AND b.status = 'active')
+                      AND (:categoryId IS NULL OR q.categoryId = :categoryId)
+                      AND (:knowledgePointId IS NULL OR q.knowledgePointId = :knowledgePointId)
                   )
               AND v.status = 'active'
               AND (:type IS NULL OR v.type = :type)
+              AND (:difficulty IS NULL OR v.difficulty = :difficulty)
               AND v.versionNo = (
                   SELECT MAX(v2.versionNo) FROM QuestionVersion v2 WHERE v2.questionId = v.questionId
               )
             ORDER BY v.questionId
             """)
-    List<String> findLatestActiveIdsByBankAndType(
+    List<String> findLatestActiveIds(
             @Param("bankId") String bankId,
-            @Param("type") String type
+            @Param("type") String type,
+            @Param("categoryId") String categoryId,
+            @Param("knowledgePointId") String knowledgePointId,
+            @Param("difficulty") String difficulty
     );
 
     @Query("""

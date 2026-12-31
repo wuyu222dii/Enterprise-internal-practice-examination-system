@@ -3,6 +3,7 @@ package com.examsystem.modules.exam;
 import com.examsystem.common.BusinessException;
 import com.examsystem.common.ErrorCode;
 import com.examsystem.common.IdGenerator;
+import com.examsystem.common.IdempotencyService;
 import com.examsystem.common.JsonHelper;
 import com.examsystem.common.PageDto;
 import com.examsystem.common.PaperHelper;
@@ -35,13 +36,15 @@ import com.examsystem.modules.question.QuestionService;
 import com.examsystem.modules.question.entity.QuestionVersion;
 import com.examsystem.modules.scoring.ScoringService;
 import com.examsystem.security.SecurityUtils;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.ConcurrentLruCache;
 
 import java.math.BigDecimal;
 import java.time.Duration;
@@ -55,17 +58,26 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.stream.Collectors;
 
 @Service
 public class ExamService {
 
-    private static final int BATCH_SIZE = 500;
+    private static final int MAX_ASSIGNEES = 2000;
     private static final String EMPLOYEE_EXAM_NOT_FOUND = "未找到可参加的考试";
 
+    @PersistenceContext
+    private EntityManager entityManager;
+
+    private final ExamScores examScores;
+    private final IdempotencyService idempotencyService;
     private final ExamRepository examRepository;
     private final ExamPublishedVersionRepository publishedVersionRepository;
     private final ExamRuleLineRepository ruleLineRepository;
+    // Published pools are immutable. Share only the candidate IDs and rules, never an employee's draw.
+    private final ConcurrentLruCache<String, List<DrawRule>> publishedRules =
+            new ConcurrentLruCache<>(4, this::loadDrawRules);
     private final ExamAssignmentRepository assignmentRepository;
     private final ExamAttemptRepository attemptRepository;
     private final ExamPaperItemRepository paperItemRepository;
@@ -81,6 +93,8 @@ public class ExamService {
     private final String portalBaseUrl;
 
     public ExamService(
+            ExamScores examScores,
+            IdempotencyService idempotencyService,
             ExamRepository examRepository,
             ExamPublishedVersionRepository publishedVersionRepository,
             ExamRuleLineRepository ruleLineRepository,
@@ -98,6 +112,8 @@ public class ExamService {
             ExamDescriptionRevisionRepository descriptionRevisionRepository,
             @Value("${exam.portal.base-url:http://localhost:5174}") String portalBaseUrl
     ) {
+        this.examScores = examScores;
+        this.idempotencyService = idempotencyService;
         this.examRepository = examRepository;
         this.publishedVersionRepository = publishedVersionRepository;
         this.ruleLineRepository = ruleLineRepository;
@@ -121,7 +137,7 @@ public class ExamService {
     public PageDto<Map<String, Object>> listAdminExams(int page, int pageSize) {
         SecurityUtils.requireAdmin();
         Page<Exam> result = examRepository.findAllByOrderByCreatedAtDesc(PageRequest.of(page - 1, pageSize));
-        return new PageDto<>(result.getContent().stream().map(this::examToDto).toList(),
+        return new PageDto<>(result.getContent().stream().map(this::adminExamToDto).toList(),
                 result.getTotalElements(), page, pageSize);
     }
 
@@ -130,24 +146,49 @@ public class ExamService {
         SecurityUtils.requireAdmin();
         Exam exam = new Exam();
         exam.setId(IdGenerator.newId("exm"));
-        exam.setTitle(body.getOrDefault("title", "未命名考试").toString());
-        exam.setDescription(body.containsKey("description") ? String.valueOf(body.get("description")) : null);
+        exam.setTitle(Objects.toString(body.get("title"), "未命名考试"));
+        exam.setDescription(stringValue(body.get("description")));
         exam.setResultLocked(false);
         exam.setWizardConfig("{}");
         exam.setCreatedBy(SecurityUtils.requirePrincipal().getEmployeeId());
         examRepository.save(exam);
+        auditService.log("exam.create", "Exam", exam.getId(), null, Map.of("lifecycle", "draft"), null);
         return examToDto(exam);
     }
 
     public Map<String, Object> getAdminExam(String id) {
         SecurityUtils.requireAdmin();
-        return examToDto(getExam(id));
+        Exam exam = getExam(id);
+        Map<String, Object> dto = adminExamToDto(exam);
+        if ("draft".equals(exam.getLifecycle())) {
+            dto.put("wizardConfig", JsonHelper.toMap(exam.getWizardConfig()));
+        }
+        return dto;
+    }
+
+    private Map<String, Object> adminExamToDto(Exam exam) {
+        Map<String, Object> dto = examToDto(exam);
+        if (exam.getPublishedVersionId() != null) {
+            boolean missingPool = !hasSnapshot(exam.getPublishedVersionId());
+            boolean missingScore = examScores.passingScore(exam) == null;
+            dto.put("reviewRequired", missingPool || missingScore);
+            if (missingPool || missingScore) {
+                dto.put("reviewReason", (missingPool ? "缺少发布时题池快照。" : "")
+                        + (missingScore ? "缺少有效及格分。" : "") + "请核对发布记录，新开卷已暂停。");
+            }
+        }
+        return dto;
+    }
+
+    private Exam lockExam(String id) {
+        return examRepository.findLockedById(id)
+                .orElseThrow(() -> BusinessException.of(ErrorCode.NOT_FOUND, "考试不存在", 404));
     }
 
     @Transactional
     public void patchExam(String id, Map<String, Object> body) {
         SecurityUtils.requireAdmin();
-        Exam exam = getExam(id);
+        Exam exam = lockExam(id);
         boolean published = exam.getPublishedVersionId() != null && !"draft".equals(exam.getLifecycle());
         if (published) {
             for (String key : body.keySet()) {
@@ -180,7 +221,7 @@ public class ExamService {
             return;
         }
         if (body.containsKey("title")) {
-            exam.setTitle(String.valueOf(body.get("title")));
+            exam.setTitle(Objects.toString(body.get("title"), "未命名考试"));
         }
         if (body.containsKey("description")) {
             exam.setDescription(body.get("description") != null ? String.valueOf(body.get("description")) : null);
@@ -216,7 +257,7 @@ public class ExamService {
     @Transactional
     public void updateWizardStep(String id, String step, Map<String, Object> body) {
         SecurityUtils.requireAdmin();
-        Exam exam = getExam(id);
+        Exam exam = lockExam(id);
         if (!"draft".equals(exam.getLifecycle())) {
             throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "仅草稿状态可编辑向导", 422);
         }
@@ -242,87 +283,119 @@ public class ExamService {
     public Map<String, Object> preflight(String id) {
         SecurityUtils.requireAdmin();
         Exam exam = getExam(id);
-        List<Map<String, Object>> issues = new ArrayList<>();
+        Map<String, Object> config = JsonHelper.toMap(exam.getWizardConfig());
+        return validatePublication(exam, config, resolveRuleLines(section(config, "rules")),
+                resolveAssignees(section(config, "assignments")));
+    }
 
+    private Map<String, Object> validatePublication(Exam exam, Map<String, Object> config,
+                                                   List<Map<String, Object>> ruleLines, List<Employee> assignees) {
+        List<Map<String, Object>> issues = new ArrayList<>();
         if (exam.getTitle() == null || exam.getTitle().isBlank() || "未命名考试".equals(exam.getTitle())) {
             issues.add(issue("EXM_MISSING_TITLE", "缺少考试标题"));
         }
-        if (exam.getOpenStartAt() == null) {
-            issues.add(issue("EXM_MISSING_OPEN_WINDOW", "未设置开放开始时间"));
+        if (exam.getOpenStartAt() == null || exam.getStopAttemptAt() == null
+                || !exam.getStopAttemptAt().isAfter(exam.getOpenStartAt())
+                || !exam.getStopAttemptAt().isAfter(Instant.now())) {
+            issues.add(issue("EXM_MISSING_OPEN_WINDOW", "停止新开卷时间必须晚于开放开始时间和当前时间"));
         }
-
-        Map<String, Object> config = JsonHelper.toMap(exam.getWizardConfig());
+        if (lifecycleSupport.hasPlatformOutage()) {
+            issues.add(issue("ATT_EXAM_PAUSED", "平台故障处理中，请恢复后重新预检"));
+        }
+        Map<String, Object> policy = section(config, "resultPolicy");
+        if (!List.of("afterSubmit", "afterExamEnd").contains(String.valueOf(policy.getOrDefault("revealTiming", "afterSubmit")))) {
+            issues.add(issue("EXM_INVALID_VISIBILITY", "请检查成绩公开时间"));
+        }
         Map<String, Object> rules = section(config, "rules");
-        List<Map<String, Object>> ruleLines = resolveRuleLines(rules);
-        if (ruleLines.isEmpty()) {
-            issues.add(issue("EXM_MISSING_RULES", "未配置组卷规则或未选择已组卷题库"));
-        } else {
-            // 50 rule lines usually target the same bank and type; without this cache the candidate
-            // pool would be re-read once per line (requirement 17.2 allows 30s for the whole check).
-            Map<String, List<String>> poolCache = new HashMap<>();
-            for (int i = 0; i < ruleLines.size(); i++) {
-                Map<String, Object> line = ruleLines.get(i);
-                String bankId = stringValue(line.get("bankId"));
-                if (bankId == null || bankId.isBlank()) {
-                    issues.add(issue("EXM_MISSING_BANK", "规则行 " + (i + 1) + " 未选择题库", i));
-                    continue;
-                }
-                String type = stringValue(line.get("type"));
-                int drawCount = intValue(line.get("drawCount"), 0);
-                if (drawCount <= 0) {
-                    issues.add(issue("EXM_INVALID_DRAW_COUNT", "规则行 " + (i + 1) + " 抽题数量无效", i));
-                    continue;
-                }
-                if (drawCount > 100) {
-                    issues.add(issue("EXM_PAPER_TOO_LARGE", "单场试卷不得超过 100 题", i));
-                    continue;
-                }
-                List<String> pool = candidateVersionIds(poolCache, bankId, type);
-                if (pool.size() < drawCount) {
-                    Map<String, Object> poolIssue = issue("EXM_INSUFFICIENT_POOL",
-                            "规则行 " + (i + 1) + " 题池不足", i);
-                    poolIssue.put("required", drawCount);
-                    poolIssue.put("available", pool.size());
-                    issues.add(poolIssue);
-                }
-            }
-            addOverlapIssues(issues, ruleLines, poolCache);
+        int duration = intValue(rules.get("durationMinutes"), 0);
+        int attempts = intValue(rules.get("maxAttempts"), 0);
+        if (duration < 1 || duration > 480 || attempts < 1 || attempts > 10) {
+            issues.add(issue("EXM_INVALID_LIMITS", "时长须为 1 至 480 分钟，次数须为 1 至 10 次"));
+        }
+        if (ruleLines.isEmpty() || ruleLines.size() > 50) {
+            issues.add(issue("EXM_MISSING_RULES", "请配置 1 至 50 条组卷规则"));
         }
 
-        Map<String, Object> assignments = section(config, "assignments");
-        if (assignments.isEmpty()) {
-            issues.add(issue("EXM_MISSING_ASSIGNMENTS", "未配置应考人员"));
-        } else {
-            long assigneeCount = countPlannedAssignees(assignments);
-            if (assigneeCount == 0) {
-                issues.add(issue("EXM_EMPTY_ASSIGNMENTS", "应考人员为空"));
+        if (ruleLines.stream().map(line -> line.get("bankId")).distinct().count() > 10) {
+            issues.add(issue("EXM_TOO_MANY_BANKS", "单场考试最多引用 10 个题库"));
+        }
+        int totalQuestions = 0;
+        BigDecimal totalScore = BigDecimal.ZERO;
+        Map<String, Integer> owners = new HashMap<>();
+        for (int i = 0; i < ruleLines.size(); i++) {
+            Map<String, Object> line = ruleLines.get(i);
+            if (!Objects.toString(line.get("knowledgePointId"), "").isBlank()
+                    && Objects.toString(line.get("categoryId"), "").isBlank()) {
+                issues.add(issue("EXM_MISSING_CATEGORY", "指定知识点时须同时选择分类", i));
+            }
+            int count = intValue(line.get("drawCount"), 0);
+            BigDecimal score = decimalValue(line.get("scorePerQuestion"), BigDecimal.ZERO);
+            if (count < 1 || count > 100 || score.signum() <= 0 || score.stripTrailingZeros().scale() > 2) {
+                issues.add(issue("EXM_INVALID_DRAW_COUNT", "请检查抽题数量和单题分值（正数，最多两位小数）", i));
+                continue;
+            }
+            totalQuestions += count;
+            totalScore = totalScore.add(score.multiply(BigDecimal.valueOf(count)));
+            List<String> pool = stringList(line.get("candidateVersionIds"));
+            if (pool.size() < count) {
+                Map<String, Object> shortage = issue("EXM_INSUFFICIENT_POOL", "规则行 " + (i + 1) + " 题池不足", i);
+                shortage.put("required", count);
+                shortage.put("available", pool.size());
+                shortage.put("shortage", count - pool.size());
+                issues.add(shortage);
+            }
+            Set<Integer> overlaps = new LinkedHashSet<>();
+            for (String version : pool) {
+                Integer previous = owners.putIfAbsent(version, i);
+                if (previous != null) overlaps.add(previous);
+            }
+            for (int previous : overlaps) {
+                Map<String, Object> overlap = issue("EXM_OVERLAPPING_RULES",
+                        "规则行 " + (previous + 1) + " 与 " + (i + 1) + " 候选题集重叠", previous);
+                overlap.put("otherLineIndex", i);
+                issues.add(overlap);
             }
         }
+        if (owners.size() > 50000) {
+            issues.add(issue("EXM_POOL_TOO_LARGE", "单场候选题不能超过 50000 道"));
+        }
+        if (totalQuestions > 100) {
+            issues.add(issue("EXM_PAPER_TOO_LARGE", "单场试卷不得超过 100 题"));
+        }
+        BigDecimal passingScore = ExamScores.passingScore(rules);
+        if (passingScore == null || passingScore.signum() < 0 || passingScore.compareTo(totalScore) > 0) {
+            issues.add(issue("EXM_INVALID_PASSING_SCORE", "及格分必须在 0 和试卷总分之间"));
+        }
 
+        if (assignees.isEmpty() || assignees.size() > MAX_ASSIGNEES) {
+            issues.add(issue("EXM_INVALID_ASSIGNMENTS", "应考人数须为 1 至 2000 名在职员工"));
+        }
         boolean ready = issues.isEmpty();
         Map<String, Object> result = new HashMap<>();
-        result.put("examId", id);
+        result.put("examId", exam.getId());
         result.put("ready", ready);
         result.put("passed", ready);
         result.put("issues", issues);
+        result.put("totalQuestions", totalQuestions);
+        result.put("totalScore", totalScore);
+        result.put("assigneeCount", assignees.size());
         return result;
     }
 
     @Transactional
     public void publishExam(String id) {
         SecurityUtils.requireAdmin();
-        Map<String, Object> check = preflight(id);
-        if (!(boolean) check.get("ready")) {
-            throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "发布预检未通过", 422);
-        }
-
-        Exam exam = getExam(id);
+        Exam exam = lockExam(id);
         if (!"draft".equals(exam.getLifecycle())) {
             throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "仅草稿状态可发布", 422);
         }
-
         Map<String, Object> config = JsonHelper.toMap(exam.getWizardConfig());
         Map<String, Object> rules = section(config, "rules");
+        List<Map<String, Object>> ruleLines = resolveRuleLines(rules);
+        List<Employee> assignees = resolveAssignees(section(config, "assignments"));
+        if (!Boolean.TRUE.equals(validatePublication(exam, config, ruleLines, assignees).get("ready"))) {
+            throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "发布预检未通过", 422);
+        }
         int durationMinutes = intValue(rules.get("durationMinutes"), 60);
         int maxAttempts = intValue(rules.get("maxAttempts"), 1);
         BigDecimal passingScore = decimalValue(rules.get("passingScore"), BigDecimal.ZERO);
@@ -331,6 +404,10 @@ public class ExamService {
                 .map(v -> v.getVersionNo() + 1).orElse(1);
 
         Map<String, Object> publishConfig = new LinkedHashMap<>();
+        publishConfig.put("title", exam.getTitle());
+        publishConfig.put("description", exam.getDescription());
+        publishConfig.put("openStartAt", exam.getOpenStartAt().toString());
+        publishConfig.put("stopAttemptAt", exam.getStopAttemptAt().toString());
         publishConfig.put("durationMinutes", durationMinutes);
         publishConfig.put("maxAttempts", maxAttempts);
         publishConfig.put("passingScore", passingScore);
@@ -346,7 +423,6 @@ public class ExamService {
         version.setPublishedAt(Instant.now());
         publishedVersionRepository.save(version);
 
-        List<Map<String, Object>> ruleLines = resolveRuleLines(rules);
         List<ExamRuleLine> ruleLineEntities = new ArrayList<>(ruleLines.size());
         int lineOrder = 1;
         for (Map<String, Object> line : ruleLines) {
@@ -354,30 +430,21 @@ public class ExamService {
             ruleLine.setId(IdGenerator.newId("erl"));
             ruleLine.setPublishedVersionId(version.getId());
             ruleLine.setLineOrder(lineOrder++);
-            Map<String, Object> filter = new LinkedHashMap<>();
-            filter.put("bankId", line.get("bankId"));
-            if (line.containsKey("type")) {
-                filter.put("type", line.get("type"));
-            }
-            if ("all".equals(stringValue(line.get("selection")))) {
-                filter.put("selection", "all");
-            }
-            ruleLine.setFilterJson(JsonHelper.toJson(filter));
+            ruleLine.setFilterJson(JsonHelper.toJson(line));
             ruleLine.setDrawCount(intValue(line.get("drawCount"), 1));
             ruleLine.setScorePerQuestion(decimalValue(line.get("scorePerQuestion"), BigDecimal.ONE));
             ruleLineEntities.add(ruleLine);
         }
         ruleLineRepository.saveAll(ruleLineEntities);
 
-        createAssignments(version.getId(), section(config, "assignments"));
-
+        saveAssignmentBatch(version.getId(), assignees);
+        auditService.log("exam.snapshot", "Exam", id, null, Map.of("publishedVersionId", version.getId(),
+                "assignees", assignees.size(), "rules", ruleLines.size(),
+                "candidates", ruleLines.stream().mapToInt(line -> stringList(line.get("candidateVersionIds")).size()).sum()), null);
         exam.setPublishedVersionId(version.getId());
         exam.setLifecycle("openForAttempt");
         if (exam.getExamCode() == null || exam.getExamCode().isBlank()) {
             exam.setExamCode(allocateExamCode());
-        }
-        if (exam.getOpenStartAt() == null) {
-            exam.setOpenStartAt(Instant.now());
         }
         examRepository.save(exam);
         auditService.log(
@@ -393,7 +460,15 @@ public class ExamService {
     @Transactional
     public void cancelExam(String id, String employeeVisibleReason, String internalReason) {
         SecurityUtils.requireAdmin();
-        Exam exam = getExam(id);
+        Exam exam = lockExam(id);
+        if (employeeVisibleReason == null || employeeVisibleReason.isBlank()
+                || internalReason == null || internalReason.isBlank()) {
+            throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "须分别填写员工可见说明和管理员内部原因", 422);
+        }
+        if ("cancelled".equals(exam.getLifecycle())) return;
+        if (exam.getPublishedVersionId() == null) {
+            throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "只能取消已发布的考试", 422);
+        }
         String previousLifecycle = exam.getLifecycle();
         exam.setLifecycle("cancelled");
         exam.setEmployeeVisibleReason(employeeVisibleReason);
@@ -405,8 +480,9 @@ public class ExamService {
                 Map.of("lifecycle", previousLifecycle),
                 Map.of(
                         "lifecycle", "cancelled",
-                        "reason", internalReason != null ? internalReason : "",
-                        "employeeVisibleReason", employeeVisibleReason != null ? employeeVisibleReason : ""
+                        "reviewPreviouslyDisclosed", attemptRepository.existsByExamIdAndReviewDisclosedAtIsNotNull(id),
+                        "reason", internalReason,
+                        "employeeVisibleReason", employeeVisibleReason
                 ),
                 internalReason
         );
@@ -415,30 +491,6 @@ public class ExamService {
     public Map<String, Object> getMonitor(String id) {
         SecurityUtils.requireAdmin();
         Exam exam = getExam(id);
-        long assigned = exam.getPublishedVersionId() == null
-                ? 0
-                : assignmentRepository.countByPublishedVersionId(exam.getPublishedVersionId());
-        long inProgress = attemptRepository.countByExamIdAndAttemptStatus(id, "inProgress")
-                + attemptRepository.countByExamIdAndAttemptStatus(id, "submitting");
-        long completed = attemptRepository.countByExamIdAndAttemptStatus(id, "completed");
-        long voided = attemptRepository.countByExamIdAndAttemptStatus(id, "voided");
-        long startedEmployees = attemptRepository.countDistinctEmployeesByExamId(id);
-        long notStarted = Math.max(0, assigned - startedEmployees);
-        long passed = resultRepository.countOfficialPassedByExamId(id);
-        long failed = resultRepository.countOfficialFailedByExamId(id);
-
-        Map<String, Object> participation = new LinkedHashMap<>();
-        participation.put("assignedCount", assigned);
-        participation.put("notStartedCount", notStarted);
-        participation.put("inProgressCount", inProgress);
-        participation.put("completedCount", completed);
-        participation.put("voidedCount", voided);
-
-        Map<String, Object> results = new LinkedHashMap<>();
-        results.put("passedCount", passed);
-        results.put("failedCount", failed);
-        results.put("officialValidCount", passed + failed);
-
         Map<String, Object> dto = new LinkedHashMap<>();
         Instant now = Instant.now();
         String lifecycle = lifecycleSupport.resolveLifecycle(exam, now);
@@ -448,9 +500,7 @@ public class ExamService {
         dto.put("resultLocked", exam.isResultLocked());
         dto.put("endBlockReason", "closing".equals(lifecycle) ? lifecycleSupport.wrappingBlockReason(exam, now) : null);
         dto.put("closingRemainingSeconds", lifecycleSupport.closingRemainingSeconds(exam, now));
-        dto.put("attemptCount", attemptRepository.countByExamId(id));
-        dto.put("participation", participation);
-        dto.put("results", results);
+        dto.putAll(examScores.summary(exam, lifecycle));
         dto.put("attentionAttempts", List.of());
         return dto;
     }
@@ -462,6 +512,11 @@ public class ExamService {
             throw BusinessException.of(ErrorCode.NOT_FOUND, "尝试不存在", 404);
         }
         Map<String, Object> dto = new LinkedHashMap<>();
+        Exam exam = getExam(examId);
+        dto.put("lifecycle", lifecycleSupport.resolveLifecycle(exam));
+        dto.put("resultLocked", exam.isResultLocked());
+        dto.put("employeeVisibleReason", attempt.getEmployeeVisibleReason());
+        dto.put("internalReason", attempt.getVoidReason());
         dto.put("attemptId", attempt.getId());
         dto.put("examId", attempt.getExamId());
         dto.put("employeeId", attempt.getEmployeeId());
@@ -474,15 +529,12 @@ public class ExamService {
         if (result != null) {
             dto.put("totalScore", result.getTotalScore());
             dto.put("maxScore", result.getMaxScore());
-            dto.put("passed", result.getPassed());
+            dto.put("passed", ExamScores.passed(result, examScores.passingScore(exam)));
         }
-        Map<String, Object> paper = getPaper(attemptId);
+        Map<String, Object> paper = loadPaper(attemptId);
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> items = (List<Map<String, Object>>) paper.getOrDefault("items", List.of());
-        Map<String, List<String>> answersByItem = new HashMap<>();
-        for (ExamAnswer answer : answerRepository.findByExamAttemptId(attemptId)) {
-            answersByItem.put(answer.getPaperItemId(), JsonHelper.toStringList(answer.getAnswerJson()));
-        }
+        Map<String, List<String>> answersByItem = confirmedAnswersByItem(attemptId);
         for (Map<String, Object> item : items) {
             String itemId = String.valueOf(item.get("itemId"));
             item.put("employeeAnswer", answersByItem.getOrDefault(itemId, List.of()));
@@ -531,6 +583,7 @@ public class ExamService {
         return employeeExamToDto(exam, employeeId);
     }
 
+    @Transactional
     public PageDto<Map<String, Object>> listExamRecords(int page, int pageSize) {
         String employeeId = SecurityUtils.requirePrincipal().getEmployeeId();
         Page<ExamAttempt> result = attemptRepository.findByEmployeeIdOrderByCreatedAtDesc(
@@ -564,9 +617,31 @@ public class ExamService {
     }
 
     @Transactional
-    public Map<String, Object> startAttempt(String examId) {
+    public Map<String, Object> startAttempt(String examId, String key) {
         String employeeId = SecurityUtils.requirePrincipal().getEmployeeId();
         Exam exam = getExam(examId);
+        if (exam.getPublishedVersionId() == null || "cancelled".equals(exam.getLifecycle()) || exam.isResultLocked()) {
+            throw BusinessException.of(ErrorCode.ATT_WINDOW_CLOSED, "当前不可开卷", 422);
+        }
+        // Serialize openings for one assignee without blocking other employees.
+        assignmentRepository.findLockedByPublishedVersionIdAndEmployeeId(exam.getPublishedVersionId(), employeeId)
+                .orElseThrow(() -> BusinessException.of(ErrorCode.ATT_NOT_ASSIGNED, "不在应考名单", 403));
+
+        String scope = "exam:start:" + examId + ":" + employeeId;
+        String previous = idempotencyService.find(key, scope, String.class).orElse(null);
+        if (previous != null) {
+            ExamAttempt original = getAttempt(previous);
+            if (!"inProgress".equals(original.getAttemptStatus()) && !"submitting".equals(original.getAttemptStatus())) {
+                throw BusinessException.of(ErrorCode.ANS_ATTEMPT_TERMINATED, "本次作答已结束", 409);
+            }
+            return buildStartResponse(original);
+        }
+        ExamScores.Employee history = examScores.employee(examId, employeeId);
+        if (history.activeAttempt() != null) {
+            idempotencyService.store(key, scope, history.activeAttempt().getId());
+            return buildStartResponse(history.activeAttempt());
+        }
+
         Instant now = Instant.now();
         if ("paused".equals(exam.getRunStatus())) {
             throw BusinessException.of(ErrorCode.ATT_EXAM_PAUSED, "考试已暂停", 403);
@@ -578,28 +653,16 @@ public class ExamService {
         if (!"openForAttempt".equals(lifecycle)) {
             throw BusinessException.of(ErrorCode.ATT_WINDOW_CLOSED, "当前不可开卷", 422);
         }
-
-        List<String> activeStatuses = List.of("inProgress", "submitting");
-        attemptRepository.findByExamIdAndEmployeeIdAndAttemptStatusIn(examId, employeeId, activeStatuses)
-                .ifPresent(existing -> {
-                    Map<String, Object> response = buildStartResponse(existing);
-                    throw new AttemptResumeException(response);
-                });
-
         ExamPublishedVersion version = publishedVersionRepository.findById(exam.getPublishedVersionId())
                 .orElseThrow(() -> BusinessException.of(ErrorCode.NOT_FOUND, "发布版本不存在", 404));
-
-        assignmentRepository.findByPublishedVersionIdAndEmployeeId(version.getId(), employeeId)
-                .orElseThrow(() -> BusinessException.of(ErrorCode.ATT_NOT_ASSIGNED, "不在应考名单", 403));
-
         Map<String, Object> versionConfig = JsonHelper.toMap(version.getConfigJson());
-        int maxAttempts = intValue(versionConfig.get("maxAttempts"), 1);
-        long priorAttempts = attemptRepository.countByExamIdAndEmployeeId(examId, employeeId);
-        if (priorAttempts >= maxAttempts) {
-            throw BusinessException.of(ErrorCode.ATT_NO_REMAINING_OPPORTUNITY, "已无剩余考试次数", 422);
+        if (ExamScores.passingScore(versionConfig) == null) {
+            throw BusinessException.of(ErrorCode.EXM_SNAPSHOT_MISSING, "发布信息不完整，请联系管理员核对", 422);
         }
-
-        int attemptNumber = (int) priorAttempts + 1;
+        if (remainingAttempts(history, versionConfig) == 0) {
+            throw BusinessException.of(ErrorCode.ATT_NO_REMAINING_OPPORTUNITY, "本场已无后续参加机会", 422);
+        }
+        int attemptNumber = history.lastAttemptNumber() + 1;
         int durationMinutes = intValue(versionConfig.get("durationMinutes"), 60);
 
         ExamAttempt attempt = new ExamAttempt();
@@ -611,21 +674,22 @@ public class ExamService {
         attempt.setVoided(false);
         attempt.setStartedAt(now);
         attempt.setExpiresAt(now.plus(Duration.ofMinutes(durationMinutes)));
-        try {
-            attemptRepository.save(attempt);
-        } catch (DataIntegrityViolationException ex) {
-            return attemptRepository.findByExamIdAndEmployeeIdAndAttemptStatusIn(examId, employeeId, activeStatuses)
-                    .map(this::buildStartResponse)
-                    .orElseThrow(() -> ex);
-        }
-
-        // Reuse the freshly generated items instead of re-reading the paper we just wrote.
-        return buildStartResponse(attempt, generatePaper(attempt));
+        entityManager.persist(attempt);
+        idempotencyService.store(key, scope, attempt.getId());
+        var response = buildStartResponse(attempt, generatePaper(attempt));
+        // Flush this paper before taking the shared audit lock, still in the same transaction.
+        entityManager.flush();
+        auditService.log("attempt.start", "ExamAttempt", attempt.getId(), null, Map.of("examId", examId,
+                "number", attemptNumber, "versionId", version.getId()), null);
+        return response;
     }
 
     public Map<String, Object> getActiveAttemptForExam(String examId) {
         String employeeId = SecurityUtils.requirePrincipal().getEmployeeId();
-        requireAssignedEmployeeExam(examId, employeeId);
+        Exam exam = requireAssignedEmployeeExam(examId, employeeId);
+        if ("cancelled".equals(exam.getLifecycle()) || exam.isResultLocked()) {
+            return Collections.emptyMap();
+        }
         List<String> activeStatuses = List.of("inProgress", "submitting");
         return attemptRepository.findByExamIdAndEmployeeIdAndAttemptStatusIn(examId, employeeId, activeStatuses)
                 .map(this::buildStartResponse)
@@ -634,7 +698,7 @@ public class ExamService {
 
     public Map<String, Object> getAttemptDetail(String attemptId) {
         ExamAttempt attempt = getAttempt(attemptId);
-        SecurityUtils.requireOwnerOrAdmin(attempt.getEmployeeId());
+        SecurityUtils.requireOwner(attempt.getEmployeeId());
         Exam exam = getExam(attempt.getExamId());
         Instant now = Instant.now();
         String lifecycle = lifecycleSupport.resolveLifecycle(exam, now);
@@ -650,13 +714,27 @@ public class ExamService {
         dto.put("resultLocked", exam.isResultLocked());
         dto.put("inObservation", lifecycleSupport.isAttemptInObservation(attempt, now));
         dto.put("observationRemainingSeconds", lifecycleSupport.observationRemainingSeconds(attempt.getExpiresAt(), now));
-        dto.put("confirmedAnswers", listConfirmedAnswers(attemptId));
+        if (canReadLivePaper(attempt, exam)) {
+            dto.put("confirmedAnswers", listConfirmedAnswers(attemptId));
+        }
         return dto;
     }
 
     public Map<String, Object> getPaper(String attemptId) {
         ExamAttempt attempt = getAttempt(attemptId);
-        SecurityUtils.requireOwnerOrAdmin(attempt.getEmployeeId());
+        SecurityUtils.requireOwner(attempt.getEmployeeId());
+        if (!canReadLivePaper(attempt, getExam(attempt.getExamId()))) {
+            throw BusinessException.of(ErrorCode.ANS_ATTEMPT_TERMINATED, "试卷已关闭，请通过成绩页查看复盘", 409);
+        }
+        return loadPaper(attemptId);
+    }
+
+    private boolean canReadLivePaper(ExamAttempt attempt, Exam exam) {
+        return "inProgress".equals(attempt.getAttemptStatus()) && !attempt.isVoided()
+                && !"cancelled".equals(exam.getLifecycle()) && !exam.isResultLocked();
+    }
+
+    private Map<String, Object> loadPaper(String attemptId) {
         return buildPaperFromItems(attemptId, paperItemRepository.findByExamAttemptIdOrderByItemOrderAsc(attemptId));
     }
 
@@ -669,12 +747,10 @@ public class ExamService {
 
     @Transactional
     public SaveAnswerResponse saveAnswer(String attemptId, String itemId, SaveAnswerRequest request) {
-        ExamAttempt attempt = getAttempt(attemptId);
-        SecurityUtils.requireOwnerOrAdmin(attempt.getEmployeeId());
-        ensureAttemptActive(attempt);
-        Exam exam = getExam(attempt.getExamId());
-        if ("paused".equals(exam.getRunStatus())) {
-            throw BusinessException.of(ErrorCode.ATT_EXAM_PAUSED, "考试已暂停", 403);
+        ExamAttempt attempt = lockAttempt(attemptId);
+        requireWritable(attempt);
+        if (!paperItemRepository.existsByIdAndExamAttemptId(itemId, attemptId)) {
+            throw BusinessException.of(ErrorCode.NOT_FOUND, "试题不存在", 404);
         }
         Instant now = Instant.now();
         if (lifecycleSupport.isAttemptInObservation(attempt, now)) {
@@ -694,6 +770,10 @@ public class ExamService {
                     return a;
                 });
 
+        if (request.answerVersion() == answer.getAnswerVersion()
+                && request.answer().equals(JsonHelper.toStringList(answer.getAnswerJson()))) {
+            return new SaveAnswerResponse(itemId, answer.getAnswerVersion(), answer.getSaveStatus(), answer.getConfirmedAt());
+        }
         if (request.answerVersion() <= answer.getAnswerVersion()) {
             throw BusinessException.of(ErrorCode.ANS_VERSION_CONFLICT, "答案版本冲突", 409);
         }
@@ -702,36 +782,35 @@ public class ExamService {
         answer.setAnswerVersion(request.answerVersion());
         answer.setSaveStatus("saved");
         answer.setConfirmedAt(Instant.now());
-        answerRepository.save(answer);
+        // Existing answers are already managed by this transaction.
+        entityManager.persist(answer);
 
         return new SaveAnswerResponse(itemId, answer.getAnswerVersion(), "saved", answer.getConfirmedAt());
     }
 
     @Transactional
     public void submitAttempt(String attemptId, String reason) {
-        ExamAttempt attempt = getAttempt(attemptId);
-        SecurityUtils.requireOwnerOrAdmin(attempt.getEmployeeId());
+        ExamAttempt attempt = lockAttempt(attemptId);
+        SecurityUtils.requireOwner(attempt.getEmployeeId());
         if ("completed".equals(attempt.getAttemptStatus())) {
             return;
         }
-        Exam exam = getExam(attempt.getExamId());
+        requireWritable(attempt);
         Instant now = Instant.now();
-        if ("paused".equals(exam.getRunStatus())) {
-            throw BusinessException.of(ErrorCode.ATT_EXAM_PAUSED, "考试已暂停", 403);
-        }
-        if (!"timeout".equals(reason) && lifecycleSupport.isAttemptInObservation(attempt, now)) {
+        if (lifecycleSupport.isAttemptInObservation(attempt, now)) {
             throw BusinessException.of(ErrorCode.ANS_IN_OBSERVATION, "答题时间已到，正在确认平台运行状态", 409);
         }
-
-        List<ExamAnswer> answers = answerRepository.findByExamAttemptId(attemptId);
-        boolean hasUnconfirmed = paperItemRepository.findByExamAttemptIdOrderByItemOrderAsc(attemptId).stream()
-                .anyMatch(item -> answers.stream()
-                        .noneMatch(a -> a.getPaperItemId().equals(item.getId()) && "saved".equals(a.getSaveStatus())));
-        if (hasUnconfirmed && !"timeout".equals(reason)) {
+        if (lifecycleSupport.isAttemptExpired(attempt, now)) {
+            finishAttempt(attempt, "timeout");
+            return;
+        }
+        if (!"manual".equals(reason)) {
+            throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "仅服务端可处理到期交卷", 422);
+        }
+        if (answerRepository.findByExamAttemptId(attemptId).stream().anyMatch(a -> !"saved".equals(a.getSaveStatus()))) {
             throw BusinessException.of(ErrorCode.ANS_UNCONFIRMED_ANSWERS, "存在未确认答案", 409);
         }
-
-        finishAttempt(attempt, reason);
+        finishAttempt(attempt, "manual");
     }
 
     public List<String> findExpiredAttemptIds() {
@@ -757,13 +836,13 @@ public class ExamService {
      */
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void autoSubmitAttempt(String attemptId) {
-        ExamAttempt attempt = getAttempt(attemptId);
+        ExamAttempt attempt = lockAttempt(attemptId);
         if (!"inProgress".equals(attempt.getAttemptStatus())) {
             return;
         }
         Exam exam = getExam(attempt.getExamId());
         Instant now = Instant.now();
-        if ("paused".equals(exam.getRunStatus())) {
+        if (!canReadLivePaper(attempt, exam) || "paused".equals(exam.getRunStatus())) {
             return;
         }
         if (!lifecycleSupport.isAttemptPastObservation(attempt, now)) {
@@ -778,63 +857,29 @@ public class ExamService {
         attempt.setSubmittedAt(Instant.now());
         attemptRepository.save(attempt);
         scoreAttempt(attempt);
+        auditService.log("attempt.submit", "ExamAttempt", attempt.getId(), Map.of("status", "inProgress"),
+                Map.of("status", "completed", "examId", attempt.getExamId()), attempt.getSubmitReason());
+        auditService.log("attempt.score", "ExamAttempt", attempt.getId(), null,
+                Map.of("examId", attempt.getExamId(), "versionId", attempt.getPublishedVersionId()), null);
     }
 
+    @Transactional
     public Map<String, Object> getAttemptResult(String attemptId) {
         ExamAttempt attempt = getAttempt(attemptId);
-        SecurityUtils.requireOwnerOrAdmin(attempt.getEmployeeId());
+        SecurityUtils.requireOwner(attempt.getEmployeeId());
         Exam exam = getExam(attempt.getExamId());
         ExamResult result = resultRepository.findByExamAttemptId(attemptId).orElse(null);
 
         ExamPublishedVersion version = publishedVersionRepository.findById(attempt.getPublishedVersionId()).orElse(null);
-        Map<String, Object> versionConfig = version != null ? JsonHelper.toMap(version.getConfigJson()) : Map.of();
-        Map<String, Object> resultPolicy = versionConfig.containsKey("resultPolicy")
-                ? section(versionConfig, "resultPolicy")
-                : Map.of();
-        BigDecimal passingScore = decimalValue(versionConfig.get("passingScore"), BigDecimal.ZERO);
-
-        Instant now = Instant.now();
-        String lifecycle = lifecycleSupport.resolveLifecycle(exam, now);
-        String resultState = lifecycleSupport.resultState(exam, now);
-        boolean submitted = "completed".equals(attempt.getAttemptStatus()) || "voided".equals(attempt.getAttemptStatus());
-        boolean hideOfficial = !"available".equals(resultState);
-        boolean resultLocked = exam.isResultLocked();
-        Map<String, Object> visibility = ExamResultVisibility.flags(
-                resultPolicy, !hideOfficial && submitted, lifecycle);
-
-        Map<String, Object> dto = new HashMap<>();
-        dto.put("attemptId", attemptId);
-        dto.put("examId", exam.getId());
-        dto.put("lifecycle", lifecycle);
-        dto.put("resultState", resultState);
-        dto.put("resultLocked", resultLocked);
-        dto.put("submitted", submitted);
-        dto.put("submittedAt", attempt.getSubmittedAt());
-        int maxAttempts = intValue(versionConfig.get("maxAttempts"), 1);
-        long used = attemptRepository.countByExamIdAndEmployeeId(exam.getId(), attempt.getEmployeeId());
-        dto.put("remainingAttempts", Math.max(0, maxAttempts - (int) used));
-        dto.put("visibility", visibility);
-        if ("locked".equals(resultState)) {
-            dto.put("neutralMessage", "结果锁定，异常处理中，请等待企业通知");
-        } else if ("closing".equals(resultState)) {
-            dto.put("neutralMessage", "考试正在收尾，正在确认平台运行状态");
-        } else if ("cancelled".equals(resultState)) {
-            dto.put("cancelNotice", exam.getEmployeeVisibleReason() != null && !exam.getEmployeeVisibleReason().isBlank()
-                    ? exam.getEmployeeVisibleReason()
-                    : "考试已取消");
+        Map<String, Object> dto = attemptSummaryToDto(attempt, exam, version, result, Instant.now());
+        switch (String.valueOf(dto.get("resultState"))) {
+            case "locked" -> dto.put("neutralMessage", "结果锁定，异常处理中，请等待企业通知");
+            case "closing" -> dto.put("neutralMessage", "考试正在收尾，正在确认平台运行状态");
+            case "cancelled" -> dto.put("cancelNotice",
+                    exam.getEmployeeVisibleReason() != null && !exam.getEmployeeVisibleReason().isBlank()
+                            ? exam.getEmployeeVisibleReason() : "考试已取消");
         }
-        putOfficialResult(dto, result, visibility, passingScore);
         return dto;
-    }
-
-    private boolean boolValue(Object value, boolean defaultValue) {
-        if (value == null) {
-            return defaultValue;
-        }
-        if (value instanceof Boolean b) {
-            return b;
-        }
-        return Boolean.parseBoolean(String.valueOf(value));
     }
 
     private void putOfficialResult(
@@ -850,11 +895,23 @@ public class ExamService {
             dto.put("totalScore", result.getTotalScore());
             dto.put("maxScore", result.getMaxScore());
         }
-        if (ExamResultVisibility.flag(visibility, "passConclusionVisible")) {
+        if (passingScore != null && ExamResultVisibility.flag(visibility, "passConclusionVisible")) {
             dto.put("passed", result.getTotalScore().compareTo(passingScore) >= 0);
         }
-        if (ExamResultVisibility.flag(visibility, "passingScoreVisible")) {
+        if (passingScore != null && ExamResultVisibility.flag(visibility, "passingScoreVisible")) {
             dto.put("passingScore", passingScore);
+        }
+        boolean review = ExamResultVisibility.flag(visibility, "perItemReviewAllowed");
+        if (!review && !ExamResultVisibility.flag(visibility, "showCorrectCount")
+                && !ExamResultVisibility.flag(visibility, "showWrongCount")) return;
+        Map<String, String> stems = new HashMap<>();
+        if (review) {
+            List<ExamPaperItem> paper = paperItemRepository.findByExamAttemptIdOrderByItemOrderAsc(result.getExamAttemptId());
+            Map<String, QuestionVersion> versions = questionService.requireVersions(
+                    paper.stream().map(ExamPaperItem::getQuestionVersionId).collect(Collectors.toSet()));
+            for (ExamPaperItem item : paper) {
+                stems.put(item.getId(), versions.get(item.getQuestionVersionId()).getStem());
+            }
         }
         Object parsed = JsonHelper.parse(result.getDetailJson());
         int correct = 0;
@@ -865,14 +922,20 @@ public class ExamService {
                 if (item instanceof Map<?, ?> map) {
                     if (Boolean.TRUE.equals(map.get("isCorrect"))) {
                         correct++;
-                    } else {
+                    } else if (map.get("userAnswer") instanceof List<?> answers && !answers.isEmpty()) {
                         wrong++;
                     }
-                    if (ExamResultVisibility.flag(visibility, "perItemReviewAllowed")) {
+                    if (review) {
                         Map<String, Object> copy = new LinkedHashMap<>();
-                        map.forEach((key, value) -> copy.put(String.valueOf(key), value));
-                        if (!ExamResultVisibility.flag(visibility, "showExplanation")) {
-                            copy.remove("explanation");
+                        copy.put("itemId", map.get("itemId"));
+                        copy.put("stem", stems.get(map.get("itemId")));
+                        if (ExamResultVisibility.flag(visibility, "showAnswers")) {
+                            copy.put("userAnswer", map.get("userAnswer"));
+                            copy.put("standardAnswer", map.get("standardAnswer"));
+                            copy.put("isCorrect", map.get("isCorrect"));
+                        }
+                        if (ExamResultVisibility.flag(visibility, "showExplanation")) {
+                            copy.put("explanation", map.get("explanation"));
                         }
                         items.add(copy);
                     }
@@ -895,49 +958,53 @@ public class ExamService {
                 .orElseThrow(() -> BusinessException.of(ErrorCode.NOT_FOUND, "尝试不存在", 404));
     }
 
-    private List<ExamPaperItem> generatePaper(ExamAttempt attempt) {
+    private record DrawRule(List<String> pool, int count, boolean all, BigDecimal score) {}
+
+    private List<DrawRule> loadDrawRules(String publishedVersionId) {
         List<ExamRuleLine> ruleLines = ruleLineRepository
-                .findByPublishedVersionIdOrderByLineOrderAsc(attempt.getPublishedVersionId());
+                .findByPublishedVersionIdOrderByLineOrderAsc(publishedVersionId);
         if (ruleLines.isEmpty()) {
-            throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "发布版本缺少组卷规则", 422);
+            throw BusinessException.of(ErrorCode.EXM_SNAPSHOT_MISSING, "发布版本缺少组卷规则", 422);
         }
 
-        List<ExamPaperItem> paperItems = new ArrayList<>();
-        // Only candidate ids are read: a 10,000-question bank must not be hydrated on every attempt
-        // start (PERF-02 caps the start at P95 <= 3s under 500 concurrent opens).
-        Map<String, List<String>> poolCache = new HashMap<>();
-        int order = 1;
-        for (ExamRuleLine ruleLine : ruleLines) {
+        return ruleLines.stream().map(ruleLine -> {
             Map<String, Object> filter = JsonHelper.toMap(ruleLine.getFilterJson());
-            String bankId = stringValue(filter.get("bankId"));
-            String type = stringValue(filter.get("type"));
-            List<String> pool = candidateVersionIds(poolCache, bankId, type);
-            boolean useEntireBank = "all".equals(stringValue(filter.get("selection")));
-            int drawCount = useEntireBank ? pool.size() : ruleLine.getDrawCount();
-
-            if (drawCount <= 0 || pool.size() < drawCount) {
-                throw BusinessException.of(ErrorCode.VALIDATION_ERROR,
-                        "题池不足，无法组卷（需要 " + Math.max(drawCount, 1) + "，可用 " + pool.size() + "）", 422);
+            List<String> pool = stringList(filter.get("candidateVersionIds"));
+            boolean useEntireBank = "all".equals(filter.get("selection"));
+            int drawCount = ruleLine.getDrawCount();
+            if (drawCount <= 0 || pool.size() < drawCount || (useEntireBank && pool.size() != drawCount)) {
+                throw BusinessException.of(ErrorCode.EXM_SNAPSHOT_MISSING, "发布题池不完整，请联系管理员核对", 422);
             }
+            return new DrawRule(pool, drawCount, useEntireBank, ruleLine.getScorePerQuestion());
+        }).toList();
+    }
 
-            List<String> drawn = useEntireBank ? pool : shuffledDraw(pool, drawCount);
+    private List<ExamPaperItem> generatePaper(ExamAttempt attempt) {
+        List<ExamPaperItem> paperItems = new ArrayList<>();
+        int order = 1;
+        for (DrawRule rule : publishedRules.get(attempt.getPublishedVersionId())) {
+            List<String> drawn = rule.all() ? rule.pool() : shuffledDraw(rule.pool(), rule.count());
             for (String versionId : drawn) {
                 ExamPaperItem item = new ExamPaperItem();
                 item.setId(IdGenerator.newId("epi"));
                 item.setExamAttemptId(attempt.getId());
                 item.setItemOrder(order++);
                 item.setQuestionVersionId(versionId);
-                item.setScore(ruleLine.getScorePerQuestion());
+                item.setScore(rule.score());
                 paperItems.add(item);
             }
         }
-        paperItemRepository.saveAll(paperItems);
+        // Merging assigned IDs would look up every new paper item before inserting it.
+        paperItems.forEach(entityManager::persist);
         return paperItems;
     }
 
     private List<String> shuffledDraw(List<String> pool, int drawCount) {
         List<String> shuffled = new ArrayList<>(pool);
-        Collections.shuffle(shuffled);
+        // Only the drawn prefix needs a uniform shuffle without replacement.
+        for (int i = 0; i < drawCount; i++) {
+            Collections.swap(shuffled, i, ThreadLocalRandom.current().nextInt(i, shuffled.size()));
+        }
         return shuffled.subList(0, drawCount);
     }
 
@@ -945,68 +1012,45 @@ public class ExamService {
      * Random-draw rule lines, or a single line that takes every active item in a composed bank.
      */
     private List<Map<String, Object>> resolveRuleLines(Map<String, Object> rules) {
-        if ("fixedBank".equals(stringValue(rules.get("paperMode")))) {
-            String bankId = stringValue(rules.get("fixedBankId"));
-            if (bankId == null || bankId.isBlank()) {
-                return List.of();
-            }
-            List<String> pool = questionService.findActiveVersionIdsByBank(bankId, null);
+        boolean fixed = "fixedBank".equals(rules.get("paperMode"));
+        List<Map<String, Object>> lines;
+        if (fixed) {
             Map<String, Object> line = new LinkedHashMap<>();
-            line.put("bankId", bankId);
-            line.put("drawCount", pool.size());
+            line.put("bankId", rules.get("fixedBankId"));
             line.put("scorePerQuestion", rules.getOrDefault("scorePerQuestion", 1));
             line.put("selection", "all");
-            return List.of(line);
+            lines = List.of(line);
+        } else {
+            lines = mapList(rules.get("ruleLines"));
         }
-        return mapList(rules.get("ruleLines"));
-    }
-
-    private List<String> candidateVersionIds(Map<String, List<String>> cache, String bankId, String type) {
-        // Several rule lines usually share the same bank and type, so the pool is read once per key.
-        return cache.computeIfAbsent(
-                bankId + '\u0000' + (type == null ? "" : type),
-                key -> questionService.findActiveVersionIdsByBank(bankId, type));
-    }
-
-    private void addOverlapIssues(
-            List<Map<String, Object>> issues,
-            List<Map<String, Object>> ruleLines,
-            Map<String, List<String>> poolCache
-    ) {
-        List<Integer> indexes = new ArrayList<>();
-        List<Set<String>> pools = new ArrayList<>();
-        for (int i = 0; i < ruleLines.size(); i++) {
-            Map<String, Object> line = ruleLines.get(i);
+        if (lines.size() > 50) return List.of();
+        for (Map<String, Object> line : lines) {
             String bankId = stringValue(line.get("bankId"));
-            if (bankId == null || bankId.isBlank()) {
-                continue;
-            }
-            String type = stringValue(line.get("type"));
-            List<String> pool = candidateVersionIds(poolCache, bankId, type);
-            indexes.add(i);
-            pools.add(new LinkedHashSet<>(pool));
+            List<String> pool = bankId == null || bankId.isBlank() ? List.of() :
+                    questionService.findCandidateVersionIds(bankId, stringValue(line.get("type")),
+                            stringValue(line.get("categoryId")), stringValue(line.get("knowledgePointId")),
+                            stringValue(line.get("difficulty")));
+            // Freeze exactly the IDs validated for this publication, never a client-provided pool.
+            line.put("candidateVersionIds", pool);
+            if (fixed) line.put("drawCount", pool.size());
+            else line.remove("selection");
         }
-        for (int a = 0; a < pools.size(); a++) {
-            for (int b = a + 1; b < pools.size(); b++) {
-                boolean overlap = pools.get(a).stream().anyMatch(pools.get(b)::contains);
-                if (overlap) {
-                    int lineA = indexes.get(a) + 1;
-                    int lineB = indexes.get(b) + 1;
-                    Map<String, Object> overlapIssue = issue(
-                            "EXM_OVERLAPPING_RULES",
-                            "规则行 " + lineA + " 与 " + lineB + " 候选题集重叠",
-                            indexes.get(a)
-                    );
-                    overlapIssue.put("otherLineIndex", indexes.get(b));
-                    issues.add(overlapIssue);
-                }
-            }
-        }
+        return lines;
+    }
+
+    private boolean hasSnapshot(String versionId) {
+        List<ExamRuleLine> lines = ruleLineRepository.findByPublishedVersionIdOrderByLineOrderAsc(versionId);
+        return !lines.isEmpty() && lines.stream().allMatch(line -> {
+            Map<String, Object> filter = JsonHelper.toMap(line.getFilterJson());
+            int count = stringList(filter.get("candidateVersionIds")).size();
+            return line.getDrawCount() > 0 && count >= line.getDrawCount()
+                    && (!"all".equals(filter.get("selection")) || count == line.getDrawCount());
+        });
     }
 
     private void applyBasicWizardData(Exam exam, Map<String, Object> body) {
         if (body.containsKey("title")) {
-            exam.setTitle(String.valueOf(body.get("title")));
+            exam.setTitle(Objects.toString(body.get("title"), "未命名考试"));
         }
         if (body.containsKey("description")) {
             exam.setDescription(body.get("description") != null ? String.valueOf(body.get("description")) : null);
@@ -1019,54 +1063,18 @@ public class ExamService {
         }
     }
 
-    private void createAssignments(String publishedVersionId, Map<String, Object> assignments) {
-        String mode = assignments.getOrDefault("mode", "allActive").toString();
-        if ("selected".equals(mode)) {
-            List<String> employeeIds = new ArrayList<>(stringList(assignments.get("employeeIds")));
-            for (String employeeNo : stringList(assignments.get("employeeNos"))) {
-                employeeRepository.findByEmployeeNo(employeeNo.trim())
-                        .ifPresent(employee -> employeeIds.add(employee.getId()));
-            }
-            List<String> uniqueIds = employeeIds.stream().distinct().toList();
-            for (int from = 0; from < uniqueIds.size(); from += BATCH_SIZE) {
-                List<String> chunk = uniqueIds.subList(from, Math.min(from + BATCH_SIZE, uniqueIds.size()));
-                Map<String, Employee> found = employeeRepository.findAllById(chunk).stream()
-                        .collect(Collectors.toMap(Employee::getId, employee -> employee));
-                List<Employee> active = new ArrayList<>(chunk.size());
-                for (String employeeId : chunk) {
-                    Employee employee = found.get(employeeId);
-                    if (employee == null) {
-                        throw BusinessException.of(ErrorCode.NOT_FOUND, "员工不存在: " + employeeId, 404);
-                    }
-                    if ("active".equals(employee.getStatus())) {
-                        active.add(employee);
-                    }
-                }
-                saveAssignmentBatch(publishedVersionId, active);
-            }
-            return;
+    private List<Employee> resolveAssignees(Map<String, Object> settings) {
+        PageRequest limit = PageRequest.of(0, MAX_ASSIGNEES + 1);
+        String mode = stringValue(settings.get("mode"));
+        if ("allActive".equals(mode)) {
+            return employeeRepository.searchEmployees(null, "active", null, limit).getContent();
         }
-        if ("byDepartment".equals(mode)) {
-            for (String departmentId : stringList(assignments.get("departmentIds"))) {
-                int pageIndex = 0;
-                Page<Employee> page;
-                do {
-                    page = employeeRepository.searchEmployees(
-                            departmentId, "active", null, PageRequest.of(pageIndex, BATCH_SIZE));
-                    saveAssignmentBatch(publishedVersionId, page.getContent());
-                    pageIndex++;
-                } while (page.hasNext());
-            }
-            return;
+        if (!"selected".equals(mode) && !"byDepartment".equals(mode)) {
+            return List.of();
         }
-
-        int pageIndex = 0;
-        Page<Employee> page;
-        do {
-            page = employeeRepository.searchEmployees(null, "active", null, PageRequest.of(pageIndex, BATCH_SIZE));
-            saveAssignmentBatch(publishedVersionId, page.getContent());
-            pageIndex++;
-        } while (page.hasNext());
+        return employeeRepository.findAssignees(stringList(settings.get("employeeIds")),
+                stringList(settings.get("employeeNos")).stream().map(String::trim).toList(),
+                stringList(settings.get("departmentIds")), limit);
     }
 
     private void saveAssignmentBatch(String publishedVersionId, List<Employee> employees) {
@@ -1103,24 +1111,6 @@ public class ExamService {
         }
         return departmentRepository.findAllById(departmentIds).stream()
                 .collect(Collectors.toMap(Department::getId, Department::getPath));
-    }
-
-    private long countPlannedAssignees(Map<String, Object> assignments) {
-        String mode = assignments.getOrDefault("mode", "allActive").toString();
-        if ("selected".equals(mode)) {
-            long ids = stringList(assignments.get("employeeIds")).size();
-            long nos = stringList(assignments.get("employeeNos")).size();
-            return Math.max(ids, nos) == 0 ? 0 : Math.max(ids + nos, 1);
-        }
-        if ("byDepartment".equals(mode)) {
-            long total = 0;
-            for (String departmentId : stringList(assignments.get("departmentIds"))) {
-                total += employeeRepository.searchEmployees(departmentId, "active", null, PageRequest.of(0, 1))
-                        .getTotalElements();
-            }
-            return total;
-        }
-        return employeeRepository.searchEmployees(null, "active", null, PageRequest.of(0, 1)).getTotalElements();
     }
 
     private String normalizeWizardStep(String step) {
@@ -1189,30 +1179,30 @@ public class ExamService {
         if (text.isBlank()) {
             return null;
         }
-        return Instant.parse(text);
+        try {
+            return Instant.parse(text);
+        } catch (java.time.format.DateTimeParseException ex) {
+            throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "时间格式无效", 422);
+        }
     }
 
     private int intValue(Object value, int defaultValue) {
         if (value == null) {
             return defaultValue;
         }
-        if (value instanceof Number number) {
-            return number.intValue();
+        try {
+            return new BigDecimal(value.toString()).intValueExact();
+        } catch (NumberFormatException | ArithmeticException ex) {
+            throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "数量或时长必须是整数", 422);
         }
-        return Integer.parseInt(String.valueOf(value));
     }
 
     private BigDecimal decimalValue(Object value, BigDecimal defaultValue) {
-        if (value == null) {
-            return defaultValue;
+        try {
+            return value == null ? defaultValue : new BigDecimal(value.toString());
+        } catch (NumberFormatException ex) {
+            throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "分值格式无效", 422);
         }
-        if (value instanceof BigDecimal decimal) {
-            return decimal;
-        }
-        if (value instanceof Number number) {
-            return BigDecimal.valueOf(number.doubleValue());
-        }
-        return new BigDecimal(String.valueOf(value));
     }
 
     private String stringValue(Object value) {
@@ -1226,10 +1216,9 @@ public class ExamService {
         Map<String, QuestionVersion> versions = questionService.requireVersions(items.stream()
                 .map(ExamPaperItem::getQuestionVersionId)
                 .collect(Collectors.toCollection(LinkedHashSet::new)));
-        Map<String, List<String>> answersByItem = new HashMap<>();
-        for (ExamAnswer answer : answerRepository.findByExamAttemptId(attempt.getId())) {
-            answersByItem.put(answer.getPaperItemId(), JsonHelper.toStringList(answer.getAnswerJson()));
-        }
+        Map<String, ExamAnswer> answersByItem = answerRepository.findByExamAttemptId(attempt.getId()).stream()
+                .filter(answer -> "saved".equals(answer.getSaveStatus()))
+                .collect(Collectors.toMap(ExamAnswer::getPaperItemId, answer -> answer));
 
         BigDecimal total = BigDecimal.ZERO;
         BigDecimal max = BigDecimal.ZERO;
@@ -1238,14 +1227,18 @@ public class ExamService {
         for (ExamPaperItem item : items) {
             max = max.add(item.getScore());
             QuestionVersion version = versions.get(item.getQuestionVersionId());
-            List<String> userAnswer = answersByItem.getOrDefault(item.getId(), List.of());
-            boolean correct = scoringService.isCorrect(version.getType(), version.getStandardAnswer(), userAnswer);
+            ExamAnswer answer = answersByItem.get(item.getId());
+            List<String> userAnswer = answer == null ? List.of() : JsonHelper.toStringList(answer.getAnswerJson());
+            boolean correct = !userAnswer.isEmpty() && scoringService.isCorrect(version.getType(), version.getStandardAnswer(), userAnswer);
             if (correct) {
                 total = total.add(item.getScore());
             }
             details.add(Map.of(
                     "itemId", item.getId(),
                     "isCorrect", correct,
+                    "score", correct ? item.getScore() : BigDecimal.ZERO,
+                    "questionVersionId", version.getId(),
+                    "answerVersion", answer == null ? 0 : answer.getAnswerVersion(),
                     "userAnswer", userAnswer,
                     "standardAnswer", JsonHelper.toStringList(version.getStandardAnswer()),
                     "explanation", version.getExplanation() != null ? version.getExplanation() : ""
@@ -1258,10 +1251,17 @@ public class ExamService {
             result.setExamAttemptId(attempt.getId());
         }
         result.setTotalScore(total);
+        result.setPassed(ExamScores.passed(result, examScores.passingScore(getExam(attempt.getExamId()))));
         result.setMaxScore(max);
         result.setDetailJson(JsonHelper.toJson(details));
         result.setOfficialValid(!attempt.isVoided());
         resultRepository.save(result);
+    }
+
+    private Map<String, List<String>> confirmedAnswersByItem(String attemptId) {
+        return answerRepository.findByExamAttemptId(attemptId).stream()
+                .filter(answer -> "saved".equals(answer.getSaveStatus()))
+                .collect(Collectors.toMap(ExamAnswer::getPaperItemId, answer -> JsonHelper.toStringList(answer.getAnswerJson())));
     }
 
     private List<Map<String, Object>> listConfirmedAnswers(String attemptId) {
@@ -1277,9 +1277,19 @@ public class ExamService {
                 }).toList();
     }
 
-    private void ensureAttemptActive(ExamAttempt attempt) {
-        if (!"inProgress".equals(attempt.getAttemptStatus())) {
+    private ExamAttempt lockAttempt(String id) {
+        return attemptRepository.findLockedById(id)
+                .orElseThrow(() -> BusinessException.of(ErrorCode.NOT_FOUND, "尝试不存在", 404));
+    }
+
+    private void requireWritable(ExamAttempt attempt) {
+        SecurityUtils.requireOwner(attempt.getEmployeeId());
+        Exam exam = getExam(attempt.getExamId());
+        if (!canReadLivePaper(attempt, exam)) {
             throw BusinessException.of(ErrorCode.ANS_ATTEMPT_TERMINATED, "尝试已结束", 409);
+        }
+        if ("paused".equals(exam.getRunStatus())) {
+            throw BusinessException.of(ErrorCode.ATT_EXAM_PAUSED, "考试已暂停", 403);
         }
     }
 
@@ -1292,7 +1302,10 @@ public class ExamService {
         response.put("attemptId", attempt.getId());
         response.put("attemptNumber", attempt.getAttemptNumber());
         response.put("attemptStatus", attempt.getAttemptStatus());
-        response.put("paper", buildPaperFromItems(attempt.getId(), items));
+        response.put("runStatus", getExam(attempt.getExamId()).getRunStatus());
+        if ("inProgress".equals(attempt.getAttemptStatus())) {
+            response.put("paper", buildPaperFromItems(attempt.getId(), items));
+        }
         response.put("timing", buildTiming(attempt, Instant.now()));
         return response;
     }
@@ -1339,29 +1352,44 @@ public class ExamService {
 
     private Map<String, Object> employeeExamToDto(Exam exam, String employeeId) {
         Map<String, Object> dto = examToDto(exam);
-        int maxAttempts = intValue(dto.get("maxAttempts"), 1);
-        long used = attemptRepository.countByExamIdAndEmployeeId(exam.getId(), employeeId);
-        int remaining = Math.max(0, maxAttempts - (int) used);
-        dto.put("usedAttempts", used);
-        dto.put("remainingAttempts", remaining);
-        boolean inProgress = attemptRepository.findByExamIdAndEmployeeIdAndAttemptStatusIn(
-                exam.getId(), employeeId, List.of("inProgress", "submitting")).isPresent();
-        String lifecycle = String.valueOf(dto.get("lifecycle"));
-        String participation;
-        if ("cancelled".equals(lifecycle)) {
-            participation = "无需参加";
-        } else if (inProgress) {
-            participation = "进行中";
-        } else if (used == 0) {
-            participation = "未开始";
-        } else if (remaining == 0) {
-            participation = "已完成";
-        } else {
-            participation = "可再考";
+        ExamScores.Employee history = examScores.employee(exam.getId(), employeeId);
+        Map<String, Object> config = publishedVersionRepository.findById(exam.getPublishedVersionId())
+                .map(version -> JsonHelper.toMap(version.getConfigJson())).orElse(Map.of());
+        putEligibility(dto, exam, history, config);
+        ExamAttempt latest = history.latestAttempt();
+        if (latest != null) {
+            dto.put("latestAttemptId", latest.getId());
+            dto.put("attemptStatus", latest.getAttemptStatus());
+            if (latest.isVoided() && !"cancelled".equals(exam.getLifecycle())) {
+                dto.put("employeeVisibleReason", latest.getEmployeeVisibleReason());
+            }
         }
+        boolean active = dto.containsKey("activeAttemptId");
+        String participation = "cancelled".equals(exam.getLifecycle()) ? "无需参加"
+                : active ? "进行中" : latest == null ? "未开始"
+                : Boolean.TRUE.equals(dto.get("canStartNewAttempt")) ? "可再考" : "已结束";
         dto.put("participationStatus", participation);
         dto.put("participationLabel", participation);
         return dto;
+    }
+
+    private int remainingAttempts(ExamScores.Employee history, Map<String, Object> config) {
+        BigDecimal threshold = ExamScores.passingScore(config);
+        if (threshold == null || Boolean.TRUE.equals(history.passed(threshold))) return 0;
+        return Math.max(0, intValue(config.get("maxAttempts"), 1) - history.usedAttempts());
+    }
+
+    private void putEligibility(Map<String, Object> dto, Exam exam, ExamScores.Employee history,
+                                Map<String, Object> config) {
+        int remaining = remainingAttempts(history, config);
+        dto.put("usedAttempts", history.usedAttempts());
+        dto.put("remainingAttempts", remaining);
+        if (history.activeAttempt() != null && !"cancelled".equals(exam.getLifecycle()) && !exam.isResultLocked()) {
+            dto.put("activeAttemptId", history.activeAttempt().getId());
+        }
+        dto.put("canStartNewAttempt", remaining > 0 && history.activeAttempt() == null
+                && "openForAttempt".equals(dto.get("lifecycle")) && "normal".equals(exam.getRunStatus())
+                && !exam.isResultLocked() && hasSnapshot(exam.getPublishedVersionId()));
     }
 
     private void attachRuleSummary(Map<String, Object> dto, Exam exam) {
@@ -1420,9 +1448,7 @@ public class ExamService {
         dto.put("attemptNumber", attempt.getAttemptNumber());
         dto.put("startedAt", attempt.getStartedAt());
         dto.put("submittedAt", attempt.getSubmittedAt());
-        boolean submitted = "completed".equals(attempt.getAttemptStatus())
-                || "voided".equals(attempt.getAttemptStatus());
-        dto.put("submitted", submitted);
+        dto.put("submitted", attempt.getSubmittedAt() != null);
         if (exam != null) {
             String lifecycle = lifecycleSupport.resolveLifecycle(exam, now);
             String resultState = lifecycleSupport.resultState(exam, now);
@@ -1436,32 +1462,25 @@ public class ExamService {
                 dto.put("employeeVisibleReason", exam.getEmployeeVisibleReason());
             }
             Map<String, Object> versionConfig = version != null ? JsonHelper.toMap(version.getConfigJson()) : Map.of();
-            Map<String, Object> resultPolicy = versionConfig.containsKey("resultPolicy")
-                    ? section(versionConfig, "resultPolicy")
-                    : Map.of();
-            boolean hideOfficial = !"available".equals(resultState);
+            dto.put("voided", attempt.isVoided());
+            if (attempt.isVoided() && !"cancelled".equals(lifecycle)) {
+                dto.put("employeeVisibleReason", attempt.getEmployeeVisibleReason());
+            }
+            putEligibility(dto, exam, examScores.employee(exam.getId(), attempt.getEmployeeId()), versionConfig);
+            boolean available = "available".equals(resultState) && ExamScores.valid(attempt, result)
+                    && (!"ended".equals(lifecycle) || exam.getStopAttemptAt() != null);
             Map<String, Object> visibility = ExamResultVisibility.flags(
-                    resultPolicy, !hideOfficial && submitted, lifecycle);
+                    section(versionConfig, "resultPolicy"), available, lifecycle);
             dto.put("visibility", visibility);
-            putOfficialResult(
-                    dto,
-                    result,
-                    visibility,
-                    decimalValue(versionConfig.get("passingScore"), BigDecimal.ZERO)
-            );
+            putOfficialResult(dto, result, visibility, ExamScores.passingScore(versionConfig));
+            if (dto.containsKey("items") && attempt.getReviewDisclosedAt() == null
+                    && attempt.getEmployeeId().equals(SecurityUtils.getCurrentEmployeeId())
+                    && attemptRepository.markReviewDisclosed(attempt.getId(), now) == 1) {
+                auditService.log("attempt.review.disclose", "ExamAttempt", attempt.getId(), null,
+                        Map.of("examId", exam.getId(), "disclosedSolutions", visibility.get("showAnswers"),
+                                "explanation", visibility.get("showExplanation")), null);
+            }
         }
         return dto;
-    }
-
-    public static class AttemptResumeException extends RuntimeException {
-        private final Map<String, Object> response;
-
-        public AttemptResumeException(Map<String, Object> response) {
-            this.response = response;
-        }
-
-        public Map<String, Object> getResponse() {
-            return response;
-        }
     }
 }

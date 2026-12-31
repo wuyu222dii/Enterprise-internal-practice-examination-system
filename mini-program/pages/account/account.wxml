@@ -84,7 +84,7 @@
           当前账号档案没有手机号。请管理员在管理后台「员工 → 账号设置」填写后再绑定。
         </view>
         <block wx:else>
-          <view class="help-text">验证码将发送至档案手机号 {{phoneMasked}}。本地 mock 验证码固定为 123456。</view>
+          <view class="help-text">验证码将发送至档案手机号 {{phoneMasked}}。</view>
           <view class="field">
             <text class="field-label">绑定手机号</text>
             <input class="field-input" type="number" value="{{bindPhone}}" bindinput="onBindPhoneInput" />
@@ -108,7 +108,7 @@
       </block>
 
       <block wx:if="{{view === 'unbind'}}">
-        <view class="help-text">换绑或解绑需再次短信验证</view>
+        <view class="help-text">解绑后所有设备都会退出登录。换绑时，请重新登录并验证档案手机号。</view>
         <view class="field">
           <text class="field-label">绑定手机号</text>
           <input class="field-input" type="number" value="{{unbindPhone}}" bindinput="onUnbindPhoneInput" />

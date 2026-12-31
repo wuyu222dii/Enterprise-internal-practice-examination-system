@@ -14,13 +14,14 @@
     <view wx:for="{{items}}" wx:key="itemId" class="card review-item">
       <view class="review-head">
         <text>第 {{item.order}} 题</text>
-        <text class="{{item.isCorrect ? 'result-pass' : 'result-fail'}}">
+        <text wx:if="{{item.isCorrect != null}}" class="{{item.isCorrect ? 'result-pass' : 'result-fail'}}">
           {{item.isCorrect ? '正确' : '错误'}}
         </text>
       </view>
+      <view wx:if="{{item.categoryName || item.knowledgePointName}}" class="card-meta">{{item.categoryName || ''}} {{item.knowledgePointName || ''}}</view>
       <view class="stem">{{item.stem}}</view>
-      <view class="review-line">你的答案：{{item.userAnswerText}}</view>
-      <view class="review-line">参考答案：{{item.standardAnswerText}}</view>
+      <view class="review-line" wx:if="{{item.userAnswerText}}">你的答案：{{item.userAnswerText}}</view>
+      <view class="review-line" wx:if="{{item.standardAnswerText}}">参考答案：{{item.standardAnswerText}}</view>
       <view class="review-line" wx:if="{{item.explanation}}">解析：{{item.explanation}}</view>
     </view>
     <button class="btn-primary" bindtap="onBack">返回</button>

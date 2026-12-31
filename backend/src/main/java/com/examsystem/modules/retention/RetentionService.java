@@ -34,7 +34,6 @@ public class RetentionService {
     private final JdbcTemplate jdbcTemplate;
     private final int importConfirmDays;
     private final int importFileDays;
-    private final int exportHours;
     private final int credentialHours;
     private final int examRecordDays;
     private final int practiceRecordDays;
@@ -49,7 +48,6 @@ public class RetentionService {
             JdbcTemplate jdbcTemplate,
             @Value("${exam.retention.import-confirm-days:30}") int importConfirmDays,
             @Value("${exam.retention.import-file-days:180}") int importFileDays,
-            @Value("${exam.retention.export-hours:24}") int exportHours,
             @Value("${exam.retention.credential-hours:24}") int credentialHours,
             @Value("${exam.retention.exam-record-days:1825}") int examRecordDays,
             @Value("${exam.retention.practice-record-days:730}") int practiceRecordDays,
@@ -63,10 +61,9 @@ public class RetentionService {
         this.jdbcTemplate = jdbcTemplate;
         this.importConfirmDays = importConfirmDays;
         this.importFileDays = importFileDays;
-        this.exportHours = exportHours;
         this.credentialHours = credentialHours;
-        this.examRecordDays = examRecordDays;
-        this.practiceRecordDays = practiceRecordDays;
+        this.examRecordDays = Math.max(examRecordDays, 1825);
+        this.practiceRecordDays = Math.max(practiceRecordDays, 730);
         this.auditRecordDays = auditRecordDays;
     }
 
@@ -74,17 +71,17 @@ public class RetentionService {
     public void purgeExpired() {
         Instant now = Instant.now();
         expireImportConfirmations(now);
+        purgeExamRecords(now);
+        purgePracticeAndMockRecords(now);
+        auditService.expireBefore(cutoff(now, 5, auditRecordDays).toInstant());
         deleteImportFiles(now);
         deleteExportFiles(now);
         deleteCredentialFiles(now);
-        purgeExamRecords(now);
-        purgePracticeAndMockRecords(now);
-        purgeAuditLogs(now);
     }
 
     private void expireImportConfirmations(Instant now) {
         Instant cutoff = now.minus(importConfirmDays, ChronoUnit.DAYS);
-        List<ImportTask> stale = importTaskRepository.findByStatusInAndCreatedAtBefore(
+        List<ImportTask> stale = importTaskRepository.findByStatusInAndLastActivityAtBefore(
                 List.of("preview_ready", "needs_revalidation"), cutoff);
         for (ImportTask task : stale) {
             String previous = task.getStatus();
@@ -107,11 +104,13 @@ public class RetentionService {
 
     private void deleteImportFiles(Instant now) {
         Instant cutoff = now.minus(importFileDays, ChronoUnit.DAYS);
-        List<ImportTask> tasks = importTaskRepository.findByFileKeyIsNotNullAndCreatedAtBefore(cutoff);
+        List<ImportTask> tasks = importTaskRepository.findByFileKeyIsNotNullAndLastActivityAtBefore(cutoff);
         int deleted = 0;
         for (ImportTask task : tasks) {
-            deleteQuietly(task.getFileKey());
+            if (!deleteFile(task.getFileKey())) continue;
             task.setFileKey(null);
+            // Only the counts and task metadata outlive the workbook and its error report.
+            task.setPreviewJson("{\"validRows\":[],\"errorRows\":[]}");
             importTaskRepository.save(task);
             deleted++;
         }
@@ -129,11 +128,10 @@ public class RetentionService {
     }
 
     private void deleteExportFiles(Instant now) {
-        Instant cutoff = now.minus(exportHours, ChronoUnit.HOURS);
-        List<ExportJob> jobs = exportJobRepository.findByFileKeyIsNotNullAndExpiresAtBefore(cutoff);
+        List<ExportJob> jobs = exportJobRepository.findByFileKeyIsNotNullAndExpiresAtBefore(now);
         int deleted = 0;
         for (ExportJob job : jobs) {
-            deleteQuietly(job.getFileKey());
+            if (!deleteFile(job.getFileKey())) continue;
             job.setFileKey(null);
             if ("completed".equals(job.getStatus())) {
                 job.setStatus("expired");
@@ -148,7 +146,7 @@ public class RetentionService {
                     null,
                     null,
                     Map.of("deletedFiles", deleted),
-                    "RET-01 导出文件超过 " + exportHours + " 小时"
+                    "RET-01 导出文件已过期"
             );
             log.info("Cleared {} export file objects", deleted);
         }
@@ -165,7 +163,7 @@ public class RetentionService {
             if (!expired && !downloaded && !aged) {
                 continue;
             }
-            deleteQuietly(batch.getFileKey());
+            if (!deleteFile(batch.getFileKey())) continue;
             batch.setFileKey(null);
             credentialBatchRepository.save(batch);
             deleted++;
@@ -183,89 +181,72 @@ public class RetentionService {
         }
     }
 
+    private Timestamp cutoff(Instant now, int years, int days) {
+        Instant anniversary = now.atZone(java.time.ZoneOffset.UTC).minusYears(years).toInstant();
+        Instant configured = now.minus(days, ChronoUnit.DAYS);
+        return Timestamp.from(anniversary.isBefore(configured) ? anniversary : configured);
+    }
+
     private void purgeExamRecords(Instant now) {
-        Timestamp cutoff = Timestamp.from(now.minus(examRecordDays, ChronoUnit.DAYS));
-        int answers = jdbcTemplate.update(
-                "DELETE FROM exam_answers WHERE exam_attempt_id IN (SELECT id FROM exam_attempts WHERE created_at < ?)",
-                cutoff);
-        int results = jdbcTemplate.update(
-                "DELETE FROM exam_results WHERE exam_attempt_id IN (SELECT id FROM exam_attempts WHERE created_at < ?)",
-                cutoff);
-        int items = jdbcTemplate.update(
-                "DELETE FROM exam_paper_items WHERE exam_attempt_id IN (SELECT id FROM exam_attempts WHERE created_at < ?)",
-                cutoff);
-        int attempts = jdbcTemplate.update("DELETE FROM exam_attempts WHERE created_at < ?", cutoff);
-        int deleted = answers + results + items + attempts;
-        if (deleted > 0) {
-            auditService.log(
-                    "retention.exam.records",
-                    "ExamAttempt",
-                    null,
-                    null,
+        Timestamp cutoff = cutoff(now, 5, examRecordDays);
+        String stale = """
+                SELECT a.id FROM exam_attempts a JOIN exams e ON a.exam_id=e.id
+                WHERE e.lifecycle IN ('ended', 'cancelled') AND e.closed_at < ?
+                """;
+        int answers = deleteChildren("exam_answers", "exam_attempt_id", stale, cutoff);
+        int results = deleteChildren("exam_results", "exam_attempt_id", stale, cutoff);
+        int items = deleteChildren("exam_paper_items", "exam_attempt_id", stale, cutoff);
+        int attempts = deleteChildren("exam_attempts", "id", stale, cutoff);
+        if (attempts > 0) {
+            auditService.log("retention.exam.records", "ExamAttempt", null, null,
                     Map.of("attempts", attempts, "answers", answers, "results", results, "paperItems", items),
-                    "RET-01 考试作答超过 " + examRecordDays + " 天"
-            );
-            log.info("Purged exam records older than {} days (attempts={})", examRecordDays, attempts);
+                    "考试已结束或取消且超过保留期");
         }
     }
 
     private void purgePracticeAndMockRecords(Instant now) {
-        Timestamp cutoff = Timestamp.from(now.minus(practiceRecordDays, ChronoUnit.DAYS));
-        int practiceAnswers = jdbcTemplate.update(
-                "DELETE FROM practice_answers WHERE practice_session_id IN (SELECT id FROM practice_sessions WHERE created_at < ?)",
-                cutoff);
-        int practiceItems = jdbcTemplate.update(
-                "DELETE FROM practice_session_items WHERE practice_session_id IN (SELECT id FROM practice_sessions WHERE created_at < ?)",
-                cutoff);
-        int practiceSessions = jdbcTemplate.update("DELETE FROM practice_sessions WHERE created_at < ?", cutoff);
-        int practiceProgress = jdbcTemplate.update("DELETE FROM practice_progress WHERE updated_at < ?", cutoff);
-        int wrongBook = jdbcTemplate.update("DELETE FROM wrong_book_entries WHERE updated_at < ?", cutoff);
-        int mockAnswers = jdbcTemplate.update(
-                "DELETE FROM mock_answers WHERE mock_attempt_id IN (SELECT id FROM mock_attempts WHERE created_at < ?)",
-                cutoff);
-        int mockResults = jdbcTemplate.update(
-                "DELETE FROM mock_results WHERE mock_attempt_id IN (SELECT id FROM mock_attempts WHERE created_at < ?)",
-                cutoff);
-        int mockItems = jdbcTemplate.update(
-                "DELETE FROM mock_paper_items WHERE mock_attempt_id IN (SELECT id FROM mock_attempts WHERE created_at < ?)",
-                cutoff);
-        int mockAttempts = jdbcTemplate.update("DELETE FROM mock_attempts WHERE created_at < ?", cutoff);
-        int deleted = practiceAnswers + practiceItems + practiceSessions + practiceProgress + wrongBook
-                + mockAnswers + mockResults + mockItems + mockAttempts;
-        if (deleted > 0) {
-            auditService.log(
-                    "retention.practice.records",
-                    "PracticeSession",
-                    null,
-                    null,
-                    Map.of(
-                            "practiceSessions", practiceSessions,
-                            "mockAttempts", mockAttempts,
-                            "wrongBook", wrongBook
-                    ),
-                    "RET-01 练习/模拟超过 " + practiceRecordDays + " 天"
-            );
-            log.info("Purged practice/mock records older than {} days (sessions={}, mocks={})",
-                    practiceRecordDays, practiceSessions, mockAttempts);
+        Timestamp cutoff = cutoff(now, 2, practiceRecordDays);
+        String practice = """
+                SELECT s.id FROM practice_sessions s WHERE s.status IN ('completed','finished','abandoned')
+                AND COALESCE(s.finished_at, s.created_at) < ?
+                AND NOT EXISTS (SELECT 1 FROM practice_answers a
+                    WHERE a.practice_session_id=s.id AND a.answered_at >= ?)
+                """;
+        String mock = """
+                SELECT m.id FROM mock_attempts m WHERE m.status IN ('completed','abandoned','terminated')
+                AND COALESCE(m.terminated_at, m.created_at) < ?
+                AND NOT EXISTS (SELECT 1 FROM mock_answers a WHERE a.mock_attempt_id=m.id AND a.confirmed_at >= ?)
+                AND NOT EXISTS (SELECT 1 FROM mock_results r WHERE r.mock_attempt_id=m.id AND r.created_at >= ?)
+                """;
+        deleteChildren("practice_answers", "practice_session_id", practice, cutoff, cutoff);
+        deleteChildren("practice_session_items", "practice_session_id", practice, cutoff, cutoff);
+        int sessions = deleteChildren("practice_sessions", "id", practice, cutoff, cutoff);
+        deleteChildren("mock_answers", "mock_attempt_id", mock, cutoff, cutoff, cutoff);
+        deleteChildren("mock_results", "mock_attempt_id", mock, cutoff, cutoff, cutoff);
+        deleteChildren("mock_paper_items", "mock_attempt_id", mock, cutoff, cutoff, cutoff);
+        int attempts = deleteChildren("mock_attempts", "id", mock, cutoff, cutoff, cutoff);
+        int wrong = jdbcTemplate.update("""
+                DELETE FROM wrong_book_entries WHERE updated_at < ? AND
+                (status='cleared' OR employee_id IN (SELECT id FROM employees WHERE status='disabled' AND updated_at < ?))
+                """, cutoff, cutoff);
+        if (sessions + attempts + wrong > 0) {
+            auditService.log("retention.practice.records", "PracticeSession", null, null,
+                    Map.of("practiceSessions", sessions, "mockAttempts", attempts, "wrongBook", wrong),
+                    "练习和模拟历史超过保留期");
         }
     }
 
-    private void purgeAuditLogs(Instant now) {
-        Timestamp cutoff = Timestamp.from(now.minus(auditRecordDays, ChronoUnit.DAYS));
-        int deleted = jdbcTemplate.update("DELETE FROM audit_logs WHERE occurred_at < ?", cutoff);
-        if (deleted > 0) {
-            log.info("Purged {} audit log rows older than {} days (hash chain truncated)", deleted, auditRecordDays);
-        }
+    private int deleteChildren(String table, String key, String stale, Timestamp... limits) {
+        return jdbcTemplate.update("DELETE FROM " + table + " WHERE " + key + " IN (" + stale + ")", (Object[]) limits);
     }
 
-    private void deleteQuietly(String fileKey) {
-        if (fileKey == null || fileKey.isBlank()) {
-            return;
-        }
+    private boolean deleteFile(String fileKey) {
         try {
             fileStore.delete(fileKey);
+            return true;
         } catch (RuntimeException e) {
-            log.warn("Failed to delete stored object {}", fileKey, e);
+            log.warn("Object removal failed; retaining reference for retry ({})", e.getClass().getSimpleName());
+            return false;
         }
     }
 }

@@ -1,102 +1,80 @@
-const TYPE_LABEL = {
-  singleChoice: '单选',
-  multipleChoice: '多选',
-  trueFalse: '判断',
-  essay: '解答题',
-}
-
-const COUNT_OPTIONS = [10, 20, 50]
-const COUNT_LABELS = ['10题', '20题', '50题']
-
+const { request, choices, endPractice } = require('../../utils/learning')
 const app = getApp()
 
 Page({
   data: {
-    entries: [],
-    loading: false,
-    starting: false,
-    error: '',
-    page: 1,
-    total: 0,
-    questionCount: 10,
-    countLabels: COUNT_LABELS,
+    entries: [], banks: [], selected: null, history: false, loading: false, starting: false,
+    error: '', page: 1, total: 0, activeSession: null, ...choices(0, true),
   },
 
-  onShow() {
-    if (!app.requireAccess()) {
-      return
-    }
-    this.loadWrongBook()
-  },
-
-  loadWrongBook() {
+  async onShow() {
+    if (!app.requireAccess()) return
     this.setData({ loading: true, error: '' })
-    wx.request({
-      url: `${app.globalData.apiBase}/practice/wrong-book?page=1&pageSize=50`,
-      header: app.authHeader(),
-      success: (res) => {
-        if (res.statusCode === 200 && res.data?.data) {
-          const entries = (res.data.data.items || []).map((item) => ({
-            ...item,
-            typeLabel: TYPE_LABEL[item.type] || item.type || '题目',
-          }))
-          this.setData({
-            entries,
-            total: res.data.data.total || 0,
-          })
-        } else {
-          this.setData({ error: res.data?.error?.message || '加载失败' })
-        }
-      },
-      fail: () => {
-        this.setData({ error: '网络错误' })
-      },
-      complete: () => {
-        this.setData({ loading: false })
-      },
-    })
+    try {
+      const [banks, active] = await Promise.all([request('/practice/banks'), request('/practice/sessions/active')])
+      const selected = banks.find((bank) => bank.id === this.data.selected?.id) || banks.find((bank) => bank.wrongBookCount) || banks[0]
+      this.setData({ banks, selected: selected || null, activeSession: active.id ? active : null })
+      await this.load(1)
+    } catch (error) {
+      this.setData({ error: error.message, loading: false })
+    }
   },
+
+  async load(page) {
+    const { selected, history } = this.data
+    const filter = !history && selected ? '&questionBankId=' + encodeURIComponent(selected.id) : ''
+    this.setData({ loading: true, error: '' })
+    try {
+      const result = await request('/practice/wrong-book?pageSize=50&page=' + page + '&history=' + history + filter)
+      this.setData({
+        page,
+        entries: page === 1 ? result.items : this.data.entries.concat(result.items),
+        total: result.total,
+        ...choices(history ? 0 : result.total, true),
+      })
+    } catch (error) {
+      this.setData({ error: error.message })
+    } finally {
+      this.setData({ loading: false })
+    }
+  },
+
+  onBankChange(e) {
+    this.setData({ selected: this.data.banks[Number(e.detail.value)], entries: [] })
+    this.load(1)
+  },
+
+  onToggleHistory() {
+    this.setData({ history: !this.data.history, entries: [] })
+    this.load(1)
+  },
+
+  onMore() { this.load(this.data.page + 1) },
 
   onCountChange(e) {
-    this.setData({ questionCount: COUNT_OPTIONS[Number(e.detail.value)] || 10 })
+    const countIndex = Number(e.detail.value)
+    this.setData({ countIndex, questionCount: this.data.counts[countIndex] })
   },
 
-  onStart(e) {
-    const bankId = e.currentTarget.dataset.bankId || this.data.entries[0]?.questionBankId
-    if (!bankId) {
-      this.setData({ error: '无法确定题库，请从有题干的错题开练' })
-      return
-    }
+  onContinue() {
+    wx.navigateTo({ url: '/pages/practice-session/practice-session?id=' + this.data.activeSession.id })
+  },
+
+  onEnd() { endPractice(this.data.activeSession.id, () => this.onShow()) },
+
+  async onStart() {
+    if (this.data.starting || !this.data.selected || !this.data.questionCount || this.data.activeSession) return
     this.setData({ starting: true, error: '' })
-    wx.request({
-      url: `${app.globalData.apiBase}/practice/sessions`,
-      method: 'POST',
-      header: {
-        ...app.authHeader(),
-        'Content-Type': 'application/json',
-      },
-      data: {
-        questionBankId: bankId,
-        mode: 'wrongBook',
-        questionCount: this.data.questionCount,
-      },
-      success: (res) => {
-        if ((res.statusCode === 201 || res.statusCode === 200) && res.data?.data?.id) {
-          wx.navigateTo({
-            url: `/pages/practice-session/practice-session?id=${res.data.data.id}`,
-          })
-        } else if (res.statusCode === 409) {
-          this.setData({ error: '已有进行中的练习，请先继续或结束' })
-        } else {
-          this.setData({ error: res.data?.error?.message || '开始练习失败' })
-        }
-      },
-      fail: () => {
-        this.setData({ error: '网络错误' })
-      },
-      complete: () => {
-        this.setData({ starting: false })
-      },
-    })
+    try {
+      const session = await request('/practice/sessions', 'POST', {
+        questionBankId: this.data.selected.id, mode: 'wrongBook', questionCount: this.data.questionCount,
+      })
+      wx.navigateTo({ url: '/pages/practice-session/practice-session?id=' + session.id })
+    } catch (err) {
+      if (err.status === 409 || err.status === 422) await this.onShow()
+      this.setData({ error: err.message })
+    } finally {
+      this.setData({ starting: false })
+    }
   },
 })

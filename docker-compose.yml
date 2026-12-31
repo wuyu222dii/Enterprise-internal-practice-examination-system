@@ -1,4 +1,17 @@
 services:
+  gateway:
+    profiles: [gateway]
+    image: nginx:1.27.4-alpine
+    environment:
+      EXAM_API_UPSTREAM: ${EXAM_API_UPSTREAM:-host.docker.internal:8089}
+      NGINX_ENVSUBST_FILTER: "^EXAM_API_UPSTREAM$$"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:${EXAM_GATEWAY_PORT:-8088}:8080"
+    volumes:
+      - ./scripts/ops/exam-gateway.conf.template:/etc/nginx/templates/default.conf.template:ro
+
   postgres:
     image: postgres:15-alpine
     environment:

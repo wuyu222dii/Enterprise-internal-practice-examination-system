@@ -8,6 +8,7 @@
 //   EXAM_ID=<id> k6 run scripts/load-test/perf01-sustained.js               # full 30 minutes
 //   EXAM_ID=<id> DURATION=5m k6 run scripts/load-test/perf01-sustained.js   # shorter sample
 import { check, sleep } from 'k6';
+import exec from 'k6/execution';
 import { Rate, Trend } from 'k6/metrics';
 import {
   employeeNoForVu,
@@ -22,6 +23,8 @@ const DURATION = __ENV.DURATION || '30m';
 const SAVE_INTERVAL_SECONDS = Number(__ENV.SAVE_INTERVAL_SECONDS || 20);
 
 const saveDuration = new Trend('answer_save_duration', true);
+const firstSaveDuration = new Trend('first_answer_save_duration', true);
+const loginLaunch = new Trend('login_launch_ms', true);
 const saveFailures = new Rate('answer_save_failures');
 const sessionFailures = new Rate('session_setup_failures');
 
@@ -64,6 +67,7 @@ function openSession() {
 
 export default function () {
   if (session === null) {
+    if (__ITER === 0) loginLaunch.add(Date.now() - exec.scenario.startTime);
     session = openSession();
     const ready = check(session, { 'session established': (s) => s !== null });
     sessionFailures.add(!ready);
@@ -79,10 +83,14 @@ export default function () {
   const res = saveAnswer(session.token, session.attemptId, item.itemId, nextVersion);
 
   saveDuration.add(res.timings.duration);
+  if (__ITER === 0) firstSaveDuration.add(res.timings.duration);
   if (res.status === 200) {
-    versionByItem[item.itemId] = nextVersion;
-    check(res, { 'answer confirmed': (r) => r.json('data.saveStatus') === 'saved' });
-    saveFailures.add(false);
+    const confirmed = check(res.json('data'), {
+      'answer confirmed': (data) => data?.saveStatus === 'saved'
+        && data.itemId === item.itemId && data.confirmedVersion === nextVersion,
+    });
+    if (confirmed) versionByItem[item.itemId] = nextVersion;
+    saveFailures.add(!confirmed);
   } else if (res.status === 409) {
     // Version conflict is a defined business outcome; resync by skipping ahead.
     versionByItem[item.itemId] = nextVersion;

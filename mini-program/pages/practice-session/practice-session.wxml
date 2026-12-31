@@ -22,7 +22,7 @@
       placeholder="请输入解答内容"
       maxlength="-1"
       auto-height
-      disabled="{{feedback}}"
+      disabled="{{!!feedback || submitting}}"
       bindinput="onEssayInput"
     />
 
@@ -45,11 +45,12 @@
 
     <view wx:if="{{feedback}}" class="feedback {{feedback.isCorrect ? 'correct' : 'wrong'}}">
       <view class="feedback-title">{{feedback.isCorrect ? '回答正确' : '回答错误'}}</view>
-      <view wx:if="{{!feedback.isCorrect}}">正确答案：{{feedback.standardAnswerText || feedback.standardAnswer}}</view>
+      <view>正确答案：{{feedback.standardAnswerText || feedback.standardAnswer}}</view>
       <view wx:if="{{feedback.explanation}}">解析：{{feedback.explanation}}</view>
       <button class="btn-primary" bindtap="onNext">
         {{currentIndex + 1 >= session.questionCount ? '完成练习' : '下一题'}}
       </button>
     </view>
+    <button wx:if="{{!feedback || currentIndex + 1 < session.questionCount}}" disabled="{{submitting}}" bindtap="onEnd">主动结束</button>
   </view>
 </view>

@@ -20,10 +20,12 @@ public class ExamAttempt {
     @Column(name = "started_at", nullable = false) private Instant startedAt;
     @Column(name = "expires_at", nullable = false) private Instant expiresAt;
     @Column(name = "submit_reason", length = 30) private String submitReason;
+    @Column(name = "review_disclosed_at") private Instant reviewDisclosedAt;
     @Column(name = "submitted_at") private Instant submittedAt;
     @Column(name = "compensation_seconds", nullable = false) private int compensationSeconds;
     @Column(nullable = false) private boolean voided;
     @Column(name = "void_reason", columnDefinition = "text") private String voidReason;
+    @Column(name = "employee_visible_reason", columnDefinition = "text") private String employeeVisibleReason;
     @CreationTimestamp @Column(name = "created_at", nullable = false, updatable = false) private Instant createdAt;
     @UpdateTimestamp @Column(name = "updated_at", nullable = false) private Instant updatedAt;
 
@@ -51,6 +53,7 @@ public class ExamAttempt {
     public void setExpiresAt(Instant expiresAt) { this.expiresAt = expiresAt; }
     public String getSubmitReason() { return submitReason; }
     public void setSubmitReason(String submitReason) { this.submitReason = submitReason; }
+    public Instant getReviewDisclosedAt() { return reviewDisclosedAt; }
     public Instant getSubmittedAt() { return submittedAt; }
     public void setSubmittedAt(Instant submittedAt) { this.submittedAt = submittedAt; }
     public int getCompensationSeconds() { return compensationSeconds; }
@@ -59,6 +62,8 @@ public class ExamAttempt {
     public void setVoided(boolean voided) { this.voided = voided; }
     public String getVoidReason() { return voidReason; }
     public void setVoidReason(String voidReason) { this.voidReason = voidReason; }
+    public String getEmployeeVisibleReason() { return employeeVisibleReason; }
+    public void setEmployeeVisibleReason(String employeeVisibleReason) { this.employeeVisibleReason = employeeVisibleReason; }
     public Instant getCreatedAt() { return createdAt; }
     public Instant getUpdatedAt() { return updatedAt; }
 }

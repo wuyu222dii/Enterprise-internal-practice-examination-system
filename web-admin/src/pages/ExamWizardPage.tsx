@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { apiFetch } from '../api/client'
+import { enterpriseDateTime, enterpriseInstant, ENTERPRISE_TIMEZONE } from '../formatTime'
 
 interface QuestionBankSummary {
   id: string
@@ -26,13 +27,60 @@ interface EmployeeSummary {
 
 interface PagedEmployees {
   items: EmployeeSummary[]
+  total: number
+  page: number
+  pageSize: number
 }
 
 interface RuleLine {
   bankId: string
   type: string
+  categoryId?: string
+  knowledgePointId?: string
+  difficulty?: string
   drawCount: number
   scorePerQuestion: number
+}
+
+interface FilterOption {
+  id: string
+  name: string
+}
+
+interface BasicSettings {
+  title?: string
+  description?: string | null
+  openStartAt?: string | null
+  stopAttemptAt?: string | null
+}
+
+interface ExamDraft extends BasicSettings {
+  lifecycle: string
+  wizardConfig: {
+    basic?: BasicSettings
+    rules?: {
+      paperMode?: 'rules' | 'fixedBank'
+      fixedBankId?: string
+      scorePerQuestion?: number
+      ruleLines?: RuleLine[]
+      durationMinutes?: number
+      maxAttempts?: number
+      passingScore?: number
+    }
+    assignments?: { mode: string; employeeIds?: string[]; departmentIds?: string[]; employeeNos?: string[] }
+    resultPolicy?: {
+      revealTiming?: 'afterSubmit' | 'afterExamEnd'
+      showScore?: boolean
+      showPassConclusion?: boolean
+      passConclusionVisible?: boolean
+      passingScoreVisible?: boolean
+      showCorrectCount?: boolean
+      showWrongCount?: boolean
+      showAnswers?: boolean
+      perItemReviewAllowed?: boolean
+      showExplanation?: boolean
+    }
+  }
 }
 
 interface PreflightIssue {
@@ -52,7 +100,10 @@ interface PreflightResult {
 
 const STEPS = ['基本信息', '组卷', '应考人员', '可见性', '复核发布'] as const
 
+const DIFFICULTIES: Record<string, string> = { easy: '简单', medium: '中等', hard: '困难' }
+
 const TYPE_OPTIONS = [
+  { value: '', label: '全部题型' },
   { value: 'singleChoice', label: '单选' },
   { value: 'multipleChoice', label: '多选' },
   { value: 'trueFalse', label: '判断' },
@@ -75,24 +126,43 @@ function emptyRule(bankId: string): RuleLine {
   return { bankId, type: 'singleChoice', drawCount: 5, scorePerQuestion: 1 }
 }
 
+function FilterOptions({ options, selected }: { options?: FilterOption[]; selected?: string }) {
+  return (
+    <>
+      <option value="">不限</option>
+      {selected && !options?.some(option => option.id === selected) && (
+        <option value={selected}>{selected}</option>
+      )}
+      {options?.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
+    </>
+  )
+}
+
 export default function ExamWizardPage() {
   const { id } = useParams<{ id: string }>()
   const navigate = useNavigate()
   const isNew = !id
 
   const [step, setStep] = useState(0)
-  const [examId, setExamId] = useState(id ?? '')
+  const [createdId, setCreatedId] = useState('')
+  const examId = id || createdId
   const [banks, setBanks] = useState<QuestionBankSummary[]>([])
   const [departments, setDepartments] = useState<DepartmentDto[]>([])
-  const [employees, setEmployees] = useState<EmployeeSummary[]>([])
+  const [employees, setEmployees] = useState<PagedEmployees>({ items: [], total: 0, page: 1, pageSize: 50 })
+  const [loadingEmployees, setLoadingEmployees] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
   const [preflightIssues, setPreflightIssues] = useState<PreflightIssue[]>([])
 
+  const [initial, setInitial] = useState<BasicSettings | null>(null)
+  const [timeZone, setTimeZone] = useState(ENTERPRISE_TIMEZONE)
   const [title, setTitle] = useState('')
+  const [description, setDescription] = useState('')
+  const [stopAttemptAt, setStopAttemptAt] = useState('')
   const [openStartAt, setOpenStartAt] = useState('')
   const [ruleLines, setRuleLines] = useState<RuleLine[]>([emptyRule('')])
+  const [filters, setFilters] = useState<Record<string, FilterOption[]>>({})
   const [paperMode, setPaperMode] = useState<'rules' | 'fixedBank'>('rules')
   const [fixedBankId, setFixedBankId] = useState('')
   const [fixedScorePerQuestion, setFixedScorePerQuestion] = useState(1)
@@ -115,39 +185,107 @@ export default function ExamWizardPage() {
   const flatDepartments = useMemo(() => flattenDepartments(departments), [departments])
   const selectedFixedBank = banks.find((bank) => bank.id === fixedBankId)
   const fixedQuestionCount = selectedFixedBank?.activeQuestionCount ?? 0
-  const totalMaxScore =
-    paperMode === 'fixedBank'
-      ? fixedQuestionCount * Number(fixedScorePerQuestion || 0)
-      : ruleLines.reduce(
-          (sum, line) => sum + Number(line.drawCount || 0) * Number(line.scorePerQuestion || 0),
-          0,
-        )
-
-  const loadLookups = useCallback(async () => {
-    try {
-      const [banksRes, deptRes, empRes] = await Promise.all([
-        apiFetch<QuestionBankSummary[]>('/question-banks'),
-        apiFetch<DepartmentDto[]>('/departments?format=tree'),
-        apiFetch<PagedEmployees>('/employees?status=active&page=1&pageSize=50'),
-      ])
-      const active = banksRes.data.filter((bank) => bank.status === 'active')
-      setBanks(active)
-      setDepartments(deptRes.data)
-      setEmployees(empRes.data.items)
-      if (active.length > 0) {
-        setRuleLines((current) =>
-          current.map((line) => ({ ...line, bankId: line.bankId || active[0].id })),
-        )
-        setFixedBankId((current) => current || active[0].id)
-      }
-    } catch {
-      // shown during wizard
-    }
-  }, [])
+  const fixed = paperMode === 'fixedBank'
+  const questionCount = fixed ? fixedQuestionCount : ruleLines.reduce((n, line) => n + line.drawCount, 0)
+  const totalMaxScore = (fixed
+    ? fixedQuestionCount * Math.round(fixedScorePerQuestion * 100)
+    : ruleLines.reduce((n, line) => n + line.drawCount * Math.round(line.scorePerQuestion * 100), 0)) / 100
 
   useEffect(() => {
-    loadLookups()
-  }, [loadLookups])
+    // Switching from the create URL to this saved draft must not overwrite edits on the next step.
+    if (createdId && (!id || id === createdId)) return
+    const controller = new AbortController()
+    const options = { signal: controller.signal }
+    async function loadDraft() {
+      try {
+        const [bankRes, deptRes, empRes, draftRes] = await Promise.all([
+          apiFetch<QuestionBankSummary[]>('/question-banks', options),
+          apiFetch<DepartmentDto[]>('/departments?format=tree', options),
+          apiFetch<PagedEmployees>('/employees?status=active&page=1&pageSize=50', options),
+          id ? apiFetch<ExamDraft>(`/admin/exams/${id}`, options) : null,
+        ])
+        if (controller.signal.aborted) return
+        const exam = draftRes?.data
+        if (exam && (exam.lifecycle !== 'draft' || !exam.wizardConfig)) {
+          throw new Error('此考试无法编辑，请返回考试列表查看状态。')
+        }
+        const zone = draftRes?.meta.timezone ?? bankRes.meta.timezone ?? ENTERPRISE_TIMEZONE
+        const active = bankRes.data.filter(bank => bank.status === 'active')
+        setTimeZone(zone)
+        setBanks(active)
+        setDepartments(deptRes.data)
+        setEmployees(empRes.data)
+        const { basic, rules, assignments, resultPolicy } = exam?.wizardConfig ?? {}
+        const settings = { ...exam, ...basic }
+        setTitle(settings.title === '未命名考试' ? '' : settings.title ?? '')
+        setDescription(settings.description ?? '')
+        setOpenStartAt(enterpriseDateTime(settings.openStartAt, zone))
+        setStopAttemptAt(enterpriseDateTime(settings.stopAttemptAt, zone))
+        setRuleLines(rules?.ruleLines?.length
+          ? rules.ruleLines.map(line => ({ ...line, type: line.type ?? '' }))
+          : [emptyRule(active[0]?.id ?? '')])
+        setPaperMode(rules?.paperMode ?? 'rules')
+        setFixedBankId(rules?.fixedBankId ?? active[0]?.id ?? '')
+        setFixedScorePerQuestion(rules?.scorePerQuestion ?? 1)
+        setDurationMinutes(rules?.durationMinutes ?? 60)
+        setMaxAttempts(rules?.maxAttempts ?? 1)
+        setPassingScore(rules?.passingScore ?? 3)
+        setAssigneeMode(assignments?.mode ?? 'allActive')
+        setDepartmentIds(assignments?.departmentIds ?? [])
+        setEmployeeIds(assignments?.employeeIds ?? [])
+        setEmployeeNosText(assignments?.employeeNos?.join('\n') ?? '')
+        setRevealTiming(resultPolicy?.revealTiming ?? 'afterSubmit')
+        setShowScore(resultPolicy?.showScore ?? true)
+        const showPass = resultPolicy?.showPassConclusion ?? resultPolicy?.passConclusionVisible ?? false
+        setShowPassConclusion(showPass)
+        setPassingScoreVisible(showPass && Boolean(resultPolicy?.passingScoreVisible))
+        setShowCorrectCount(Boolean(resultPolicy?.showCorrectCount))
+        setShowWrongCount(Boolean(resultPolicy?.showWrongCount))
+        setShowAnswers(resultPolicy?.showAnswers ?? resultPolicy?.perItemReviewAllowed ?? false)
+        setShowExplanation(Boolean(resultPolicy?.showExplanation))
+        setInitial(settings)
+      } catch (err) {
+        if (!controller.signal.aborted) setError(err instanceof Error ? err.message : '加载草稿失败')
+      }
+    }
+    void loadDraft()
+    return () => controller.abort()
+  }, [id, createdId])
+
+  useEffect(() => {
+    if (step !== 1 || fixed) return
+    // Multiple rules often refer to the same question bank or category.
+    const paths = new Map<string, string>()
+    for (const { bankId, categoryId } of ruleLines) {
+      if (bankId && !filters[bankId]) paths.set(bankId, `/question-banks/${encodeURIComponent(bankId)}/categories`)
+      if (categoryId && !filters[categoryId]) paths.set(categoryId, `/categories/${encodeURIComponent(categoryId)}/knowledge-points`)
+    }
+    if (!paths.size) return
+    const controller = new AbortController()
+    const { signal } = controller
+    Promise.all([...paths].map(async ([key, path]) => {
+      const { data } = await apiFetch<FilterOption[]>(path, { signal })
+      return [key, data] as const
+    })).then(entries => {
+      if (!signal.aborted) setFilters(prev => ({ ...prev, ...Object.fromEntries(entries) }))
+    }).catch(err => {
+      if (!signal.aborted) setError(err instanceof Error ? err.message : '加载分类与知识点失败')
+    })
+    return () => controller.abort()
+  }, [step, fixed, ruleLines, filters])
+
+  async function loadMoreEmployees() {
+    setLoadingEmployees(true)
+    setError('')
+    try {
+      const { data } = await apiFetch<PagedEmployees>(`/employees?status=active&page=${employees.page + 1}&pageSize=50`)
+      setEmployees({ ...data, items: [...employees.items, ...data.items] })
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '加载更多员工失败')
+    } finally {
+      setLoadingEmployees(false)
+    }
+  }
 
   async function ensureExam(): Promise<string> {
     if (examId) return examId
@@ -155,7 +293,7 @@ export default function ExamWizardPage() {
       method: 'POST',
       body: JSON.stringify({ title: title || '未命名考试' }),
     })
-    setExamId(data.id)
+    setCreatedId(data.id)
     return data.id
   }
 
@@ -187,113 +325,80 @@ export default function ExamWizardPage() {
     return '全部在职员工'
   }
 
-  async function handleStepSubmit(e: FormEvent) {
-    e.preventDefault()
+  async function saveStep(draftOnly: boolean) {
+    if (!initial || loading) return
     setLoading(true)
     setError('')
     setSuccess('')
     setPreflightIssues([])
-
     try {
-      const currentExamId = await ensureExam()
-
+      let payload
       if (step === 0) {
-        await apiFetch(`/admin/exams/${currentExamId}/wizard/basic`, {
-          method: 'PUT',
-          body: JSON.stringify({
-            title,
-            openStartAt: openStartAt ? new Date(openStartAt).toISOString() : new Date().toISOString(),
-          }),
-        })
-        setStep(1)
-      } else if (step === 1) {
-        if (paperMode === 'fixedBank') {
-          if (!fixedBankId) {
-            setError('请选择已组卷题库')
-            return
-          }
-          if (fixedQuestionCount < 1) {
-            setError('所选题库没有启用中的题目，请先在题库中组好卷')
-            return
-          }
-          if (fixedQuestionCount > 100) {
-            setError('整库入卷不得超过 100 题')
-            return
-          }
-          await apiFetch(`/admin/exams/${currentExamId}/wizard/rules`, {
-            method: 'PUT',
-            body: JSON.stringify({
-              paperMode: 'fixedBank',
-              fixedBankId,
-              scorePerQuestion: fixedScorePerQuestion,
-              durationMinutes,
-              maxAttempts,
-              passingScore,
-            }),
-          })
-        } else {
-          if (ruleLines.length === 0 || ruleLines.some((line) => !line.bankId || line.drawCount < 1)) {
-            setError('请至少配置一条有效抽题规则')
-            return
-          }
-          await apiFetch(`/admin/exams/${currentExamId}/wizard/rules`, {
-            method: 'PUT',
-            body: JSON.stringify({
-              paperMode: 'rules',
-              durationMinutes,
-              maxAttempts,
-              passingScore,
-              ruleLines: ruleLines.map((line, index) => ({
-                ...line,
-                lineOrder: index + 1,
-              })),
-            }),
-          })
+        const start = enterpriseInstant(openStartAt, timeZone, initial.openStartAt)
+        const stop = enterpriseInstant(stopAttemptAt, timeZone, initial.stopAttemptAt)
+        if (!draftOnly && (!title.trim() || title.trim() === '未命名考试' || !start || !stop || Date.parse(stop) <= Date.parse(start))) {
+          throw new Error('请填写考试标题，并确保停止新开卷时间晚于开放开始时间。')
         }
-        setStep(2)
+        if (!draftOnly && stop && Date.parse(stop) <= Date.now()) {
+          throw new Error('停止新开卷时间必须晚于当前时间。')
+        }
+        payload = { title: title.trim() || '未命名考试', description, openStartAt: start, stopAttemptAt: stop }
+      } else if (step === 1) {
+        if (!draftOnly) {
+          if (fixed ? !selectedFixedBank : ruleLines.some(line => !banks.some(bank => bank.id === line.bankId))) {
+            throw new Error('请选择可用题库。')
+          }
+          if (questionCount < 1 || questionCount > 100 || (!fixed && ruleLines.length > 50)) {
+            throw new Error('试卷应有 1 至 100 题，抽题规则最多 50 行。')
+          }
+          if (passingScore > totalMaxScore) throw new Error('及格分不能超过卷面满分。')
+        }
+        payload = {
+          paperMode, durationMinutes, maxAttempts, passingScore,
+          ...(fixed
+            ? { fixedBankId, scorePerQuestion: fixedScorePerQuestion }
+            : { ruleLines: ruleLines.map((line, index) => ({ ...line, lineOrder: index + 1 })) }),
+        }
       } else if (step === 2) {
-        await apiFetch(`/admin/exams/${currentExamId}/wizard/assignees`, {
-          method: 'PUT',
-          body: JSON.stringify(assigneePayload()),
-        })
-        setStep(3)
+        payload = assigneePayload()
+        if (!draftOnly && ((assigneeMode === 'byDepartment' && !departmentIds.length) ||
+          (assigneeMode === 'selected' && !employeeIds.length && !payload.employeeNos?.length))) {
+          throw new Error('请选择应考人员或部门。')
+        }
       } else if (step === 3) {
-        await apiFetch(`/admin/exams/${currentExamId}/wizard/visibility`, {
-          method: 'PUT',
-          body: JSON.stringify({
-            revealTiming,
-            showScore,
-            showPassConclusion,
-            showCorrectCount,
-            showWrongCount,
-            passingScoreVisible,
-            showAnswers,
-            showExplanation,
-            perItemReviewAllowed: showAnswers,
-            passConclusionVisible: showPassConclusion,
-          }),
-        })
-        setStep(4)
-      } else if (step === 4) {
-        await apiFetch(`/admin/exams/${currentExamId}/wizard/review`, {
-          method: 'PUT',
-          body: JSON.stringify({ acknowledged: true }),
-        })
+        payload = {
+          revealTiming, showScore, showPassConclusion, showCorrectCount, showWrongCount,
+          passingScoreVisible, showAnswers, showExplanation,
+          perItemReviewAllowed: showAnswers || showExplanation,
+          passConclusionVisible: showPassConclusion,
+        }
+      } else {
+        payload = { acknowledged: true }
+      }
 
-        const { data: preflight } = await apiFetch<PreflightResult>(
-          `/admin/exams/${currentExamId}/preflight`,
-          { method: 'POST' },
-        )
-
+      const currentExamId = await ensureExam()
+      const path = `/admin/exams/${currentExamId}`
+      const section = ['basic', 'rules', 'assignees', 'visibility', 'review'][step]
+      await apiFetch(`${path}/wizard/${section}`, {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      })
+      if (draftOnly) {
+        setSuccess('本步草稿已保存')
+      } else if (step < STEPS.length - 1) {
+        setStep(step + 1)
+      } else {
+        const { data: preflight } = await apiFetch<PreflightResult>(`${path}/preflight`, { method: 'POST' })
         if (!preflight.ready) {
           setPreflightIssues(preflight.issues)
           return
         }
-
-        await apiFetch(`/admin/exams/${currentExamId}/publish`, { method: 'POST' })
-        setSuccess(`考试「${title}」已发布`)
-        setTimeout(() => navigate('/exams'), 1500)
+        if (!window.confirm(`确认发布「${title}」？发布后试题、人员及考试规则将固定。`)) return
+        await apiFetch(`${path}/publish`, { method: 'POST' })
+        navigate('/exams', { replace: true })
+        return
       }
+      if (isNew) navigate(`/exams/${currentExamId}/wizard`, { replace: true })
     } catch (err) {
       setError(err instanceof Error ? err.message : '保存失败')
     } finally {
@@ -318,7 +423,8 @@ export default function ExamWizardPage() {
       {error && <p className="form-error">{error}</p>}
       {success && <p className="form-success">{success}</p>}
 
-      <section className="card">
+      {!initial && !error && <p>加载考试配置…</p>}
+      {initial && <section className="card">
         <div style={{ display: 'flex', gap: 8, marginBottom: 16, flexWrap: 'wrap' }}>
           {STEPS.map((label, index) => (
             <span
@@ -336,7 +442,8 @@ export default function ExamWizardPage() {
           ))}
         </div>
 
-        <form className="stack-form" onSubmit={handleStepSubmit}>
+        <form className="stack-form" onSubmit={(e) => { e.preventDefault(); void saveStep(false) }}
+          onChange={() => { setSuccess(''); setError('') }}>
           {step === 0 && (
             <>
               <label>
@@ -350,13 +457,20 @@ export default function ExamWizardPage() {
                 />
               </label>
               <label>
-                开放开始时间
-                <input
-                  type="datetime-local"
-                  value={openStartAt}
-                  onChange={(e) => setOpenStartAt(e.target.value)}
-                />
+                考试说明
+                <textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={3} />
               </label>
+              <label>
+                开放开始时间（企业时区 {timeZone}）
+                <input type="datetime-local" step={1} value={openStartAt}
+                  onChange={(e) => setOpenStartAt(e.target.value)} required />
+              </label>
+              <label>
+                停止新开卷时间（企业时区 {timeZone}）
+                <input type="datetime-local" step={1} value={stopAttemptAt}
+                  onChange={(e) => setStopAttemptAt(e.target.value)} required />
+              </label>
+              <p className="field-hint">停止新开卷后，已开始的考试仍按个人剩余时长继续。</p>
             </>
           )}
 
@@ -396,6 +510,7 @@ export default function ExamWizardPage() {
                       onChange={(e) => setFixedBankId(e.target.value)}
                       required
                     >
+                      {!selectedFixedBank && banks.length > 0 && <option value={fixedBankId} disabled>原题库不可用，请重新选择</option>}
                       {banks.length === 0 ? (
                         <option value="">暂无可用题库</option>
                       ) : (
@@ -411,8 +526,8 @@ export default function ExamWizardPage() {
                     每题分值
                     <input
                       type="number"
-                      min={0.5}
-                      step={0.5}
+                      min={0.01}
+                      step={0.01}
                       value={fixedScorePerQuestion}
                       onChange={(e) => setFixedScorePerQuestion(Number(e.target.value))}
                       required
@@ -431,9 +546,14 @@ export default function ExamWizardPage() {
                           题库
                           <select
                             value={line.bankId}
-                            onChange={(e) => updateRule(index, { bankId: e.target.value })}
+                            onChange={(e) => updateRule(index, {
+                              bankId: e.target.value, categoryId: '', knowledgePointId: '',
+                            })}
                             required
                           >
+                            {banks.length > 0 && !banks.some(bank => bank.id === line.bankId) && (
+                              <option value={line.bankId} disabled>原题库不可用，请重新选择</option>
+                            )}
                             {banks.length === 0 ? (
                               <option value="">暂无可用题库</option>
                             ) : (
@@ -443,6 +563,20 @@ export default function ExamWizardPage() {
                                 </option>
                               ))
                             )}
+                          </select>
+                        </label>
+                        <label>
+                          分类
+                          <select value={line.categoryId ?? ''} disabled={!line.bankId}
+                            onChange={(e) => updateRule(index, { categoryId: e.target.value, knowledgePointId: '' })}>
+                            <FilterOptions options={filters[line.bankId]} selected={line.categoryId} />
+                          </select>
+                        </label>
+                        <label>
+                          知识点
+                          <select value={line.knowledgePointId ?? ''} disabled={!line.categoryId && !line.knowledgePointId}
+                            onChange={(e) => updateRule(index, { knowledgePointId: e.target.value })}>
+                            <FilterOptions options={filters[line.categoryId ?? '']} selected={line.knowledgePointId} />
                           </select>
                         </label>
                         <label>
@@ -459,11 +593,18 @@ export default function ExamWizardPage() {
                           </select>
                         </label>
                         <label>
+                          难度
+                          <select value={line.difficulty ?? ''} onChange={(e) => updateRule(index, { difficulty: e.target.value })}>
+                            <option value="">不限</option>
+                            {Object.entries(DIFFICULTIES).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+                          </select>
+                        </label>
+                        <label>
                           抽题数
                           <input
                             type="number"
                             min={1}
-                            max={200}
+                            max={100}
                             value={line.drawCount}
                             onChange={(e) => updateRule(index, { drawCount: Number(e.target.value) })}
                             required
@@ -473,8 +614,8 @@ export default function ExamWizardPage() {
                           每题分值
                           <input
                             type="number"
-                            min={0.5}
-                            step={0.5}
+                            min={0.01}
+                            step={0.01}
                             value={line.scorePerQuestion}
                             onChange={(e) =>
                               updateRule(index, { scorePerQuestion: Number(e.target.value) })
@@ -497,13 +638,14 @@ export default function ExamWizardPage() {
                   <button
                     type="button"
                     className="btn-secondary"
+                    disabled={ruleLines.length >= 50}
                     onClick={() =>
                       setRuleLines((prev) => [...prev, emptyRule(banks[0]?.id || '')])
                     }
                   >
                     添加规则行
                   </button>
-                  <p className="field-hint">卷面满分 {totalMaxScore} 分（抽题数 × 分值之和）</p>
+                  <p className="field-hint">共 {questionCount} 题，卷面满分 {totalMaxScore} 分</p>
                 </>
               )}
               <div className="form-row">
@@ -511,8 +653,8 @@ export default function ExamWizardPage() {
                   考试时长（分钟）
                   <input
                     type="number"
-                    min={5}
-                    max={300}
+                    min={1}
+                    max={480}
                     value={durationMinutes}
                     onChange={(e) => setDurationMinutes(Number(e.target.value))}
                     required
@@ -534,6 +676,7 @@ export default function ExamWizardPage() {
                   <input
                     type="number"
                     min={0}
+                    step={0.01}
                     value={passingScore}
                     onChange={(e) => setPassingScore(Number(e.target.value))}
                     required
@@ -576,7 +719,7 @@ export default function ExamWizardPage() {
               {assigneeMode === 'selected' && (
                 <>
                   <div className="checkbox-list">
-                    {employees.map((employee) => (
+                    {employees.items.map((employee) => (
                       <label key={employee.id} className="checkbox-label">
                         <input
                           type="checkbox"
@@ -592,7 +735,20 @@ export default function ExamWizardPage() {
                         {employee.displayName}（{employee.employeeNo}）
                       </label>
                     ))}
+                    {employeeIds.filter(id => !employees.items.some(employee => employee.id === id)).map(id => (
+                      <label key={id} className="checkbox-label">
+                        <input type="checkbox" checked
+                          onChange={() => setEmployeeIds(prev => prev.filter(value => value !== id))} />
+                        已选员工 {id}（尚未加载或已停用）
+                      </label>
+                    ))}
                   </div>
+                  {employees.page * employees.pageSize < employees.total && (
+                    <button type="button" className="btn-secondary" disabled={loadingEmployees}
+                      onClick={() => void loadMoreEmployees()}>
+                      {loadingEmployees ? '加载中…' : `加载更多员工（${employees.items.length} / ${employees.total}）`}
+                    </button>
+                  )}
                   <label>
                     额外工号（每行一个，可与上方勾选合并）
                     <textarea
@@ -642,13 +798,17 @@ export default function ExamWizardPage() {
                 <input
                   type="checkbox"
                   checked={showPassConclusion}
-                  onChange={(e) => setShowPassConclusion(e.target.checked)}
+                  onChange={(e) => {
+                    setShowPassConclusion(e.target.checked)
+                    if (!e.target.checked) setPassingScoreVisible(false)
+                  }}
                 />
                 显示是否通过
               </label>
               <label className="checkbox-label">
                 <input
                   type="checkbox"
+                  disabled={!showPassConclusion}
                   checked={passingScoreVisible}
                   onChange={(e) => setPassingScoreVisible(e.target.checked)}
                 />
@@ -674,10 +834,7 @@ export default function ExamWizardPage() {
                 <input
                   type="checkbox"
                   checked={showAnswers}
-                  onChange={(e) => {
-                    setShowAnswers(e.target.checked)
-                    if (!e.target.checked) setShowExplanation(false)
-                  }}
+                  onChange={(e) => setShowAnswers(e.target.checked)}
                 />
                 显示答案
               </label>
@@ -685,11 +842,11 @@ export default function ExamWizardPage() {
                 <input
                   type="checkbox"
                   checked={showExplanation}
-                  disabled={!showAnswers}
                   onChange={(e) => setShowExplanation(e.target.checked)}
                 />
                 显示解析
               </label>
+              <p className="field-hint">整场结束且员工无剩余合法机会后才可复盘。未公开通过结论时将同时隐藏及格分，请勿在考试说明中写入及格线。</p>
             </>
           )}
 
@@ -698,11 +855,17 @@ export default function ExamWizardPage() {
               <dl className="detail-list">
                 <dt>标题</dt>
                 <dd>{title || '—'}</dd>
+                <dt>考试说明</dt>
+                <dd>{description || '—'}</dd>
+                <dt>开放开始时间</dt>
+                <dd>{openStartAt.replace('T', ' ')}（{timeZone}）</dd>
+                <dt>停止新开卷时间</dt>
+                <dd>{stopAttemptAt.replace('T', ' ')}（{timeZone}）</dd>
                 <dt>组卷</dt>
                 <dd>
                   {paperMode === 'fixedBank'
                     ? `已组卷题库「${selectedFixedBank?.name ?? fixedBankId}」整库 ${fixedQuestionCount} 题 · 每题 ${fixedScorePerQuestion} 分 · 满分 ${totalMaxScore}`
-                    : `按规则抽题 ${ruleLines.length} 行 · 满分 ${totalMaxScore}`}
+                    : `按规则抽题 ${ruleLines.length} 行 · ${questionCount} 题 · 满分 ${totalMaxScore}`}
                 </dd>
                 <dt>时长 / 次数 / 及格分</dt>
                 <dd>
@@ -718,8 +881,10 @@ export default function ExamWizardPage() {
                   {passingScoreVisible ? ' · 及格分' : ''}
                   {showCorrectCount ? ' · 正确数' : ''}
                   {showWrongCount ? ' · 错误数' : ''}
-                  {showAnswers ? ' · 答案' : ''}
-                  {showExplanation ? ' · 解析' : ''}
+                </dd>
+                <dt>整场结束后复盘</dt>
+                <dd>
+                  {[showAnswers && '答案', showExplanation && '解析'].filter(Boolean).join(' · ') || '不开放'}
                 </dd>
               </dl>
               {paperMode === 'rules' && (
@@ -728,7 +893,10 @@ export default function ExamWizardPage() {
                   <tr>
                     <th>行</th>
                     <th>题库</th>
+                    <th>分类</th>
+                    <th>知识点</th>
                     <th>题型</th>
+                    <th>难度</th>
                     <th>抽题</th>
                     <th>分值</th>
                   </tr>
@@ -738,7 +906,10 @@ export default function ExamWizardPage() {
                     <tr key={`review-${index}`}>
                       <td>{index + 1}</td>
                       <td>{banks.find((b) => b.id === line.bankId)?.name ?? line.bankId}</td>
+                      <td>{filters[line.bankId]?.find(item => item.id === line.categoryId)?.name || line.categoryId || '不限'}</td>
+                      <td>{filters[line.categoryId ?? '']?.find(item => item.id === line.knowledgePointId)?.name || line.knowledgePointId || '不限'}</td>
                       <td>{TYPE_OPTIONS.find((item) => item.value === line.type)?.label ?? line.type}</td>
+                      <td>{line.difficulty ? DIFFICULTIES[line.difficulty] ?? line.difficulty : '不限'}</td>
                       <td>{line.drawCount}</td>
                       <td>{line.scorePerQuestion}</td>
                     </tr>
@@ -751,9 +922,9 @@ export default function ExamWizardPage() {
                   {preflightIssues.map((issue, index) => (
                     <li key={`${issue.code}-${index}`}>
                       {issue.message}
-                      {issue.required != null &&
-                        `（需要 ${issue.required}，可用 ${issue.available ?? 0}）`}
-                      {issue.ruleLineIndex != null && ` · 规则行 ${issue.ruleLineIndex + 1}`}
+                      {issue.required != null && issue.available != null &&
+                        `（需要 ${issue.required} 题，可用 ${issue.available} 题，缺口 ${Math.max(0, issue.required - issue.available)} 题）`}
+                      {issue.ruleLineIndex != null && !issue.message.includes('规则行') && ` · 规则行 ${issue.ruleLineIndex + 1}`}
                     </li>
                   ))}
                 </ul>
@@ -783,9 +954,14 @@ export default function ExamWizardPage() {
                   ? '预检并发布'
                   : '下一步'}
             </button>
+            {step < STEPS.length - 1 && (
+              <button type="button" className="btn-secondary" disabled={loading} onClick={() => void saveStep(true)}>
+                保存草稿
+              </button>
+            )}
           </div>
         </form>
-      </section>
+      </section>}
     </div>
   )
 }

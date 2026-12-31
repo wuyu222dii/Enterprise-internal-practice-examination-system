@@ -25,11 +25,11 @@
 
 ## 本地开发步骤
 
-1. 启动后端：`cd backend && mvn spring-boot:run`（端口 8088）。
+1. 在隔离的本地环境模拟微信身份时，执行 `cd backend && SPRING_PROFILES_ACTIVE=local EXAM_WECHAT_MOCK_OPENID=true mvn spring-boot:run`（端口 8088）。后端默认关闭模拟。接入真实微信时使用匹配的小程序 AppID，并在后端配置 [微信凭据](../docs/07-部署运维/00-本地与生产部署.md)。
 
 2. 打开微信开发者工具 → **导入项目**，目录选择本仓库 `mini-program/`。
 
-3. AppID 选择 **测试号**。
+3. 本地模拟时可选择**测试号**，仍需 `wx.login` 成功返回登录码。
 
 4. 右上角 **详情 → 本地设置**，勾选：
 
@@ -51,9 +51,11 @@ module.exports = {
 
 真机预览改为电脑局域网 IP（例如 `http://192.168.x.x:8088/api/v1`）。生产改为 HTTPS 域名，并在微信公众平台配置 request 合法域名。不要新增可选的 `config.local.js` 再 `require`：微信会按编译期依赖打包，缺文件即失败。
 
-本地 `exam.sms.provider=mock` 时验证码固定 **123456**（后端日志会打印 mock 码）。档案无手机号时须先在管理后台「员工 → 账号设置」保存后再绑定。
+仅在隔离的 `local` 环境使用 `exam.sms.provider=mock` 时，验证码固定 **123456**，日志中不输出验证码。每个号码跨用途合计 60 秒内仅发一次，单日最多 5 次。验证码 5 分钟内有效，连续输错 5 次或验证成功后失效。解绑或重置密码后所有设备都需重新登录。档案无手机号时须先在管理后台「员工 → 账号设置」保存后再绑定。
 
 ## 认证
+
+首次绑定先验证档案手机号，再点击“完成绑定”。小程序通过 `wx.login` 获取登录码，把 `code` 和 `verificationToken` 直接发送到 `POST /auth/mini-program/bind`。后端负责换取微信身份，客户端不保存 OpenID。获取登录码失败可重新点击，绑定请求失败后需重新验证短信。小程序不生成备用身份。
 
 - 登录账号是**工号**，不是手机号
 - Token：`wx.setStorageSync('exam_token')`

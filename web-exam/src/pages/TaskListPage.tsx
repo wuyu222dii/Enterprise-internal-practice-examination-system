@@ -1,10 +1,9 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { ApiError, apiFetch } from '../api/client'
 import { FiveDomainStatus } from '../FiveDomainStatus'
 import { formatEnterpriseTime } from '../formatTime'
-
-type ExamTask = Record<string, unknown>
+import type { ExamTask } from '../examLabels'
 
 export default function TaskListPage() {
   const navigate = useNavigate()
@@ -15,22 +14,22 @@ export default function TaskListPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError('')
-    try {
-      const { data } = await apiFetch<ExamTask[]>('/exams/tasks')
-      setTasks(data)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '加载失败')
-    } finally {
-      setLoading(false)
-    }
-  }, [])
-
   useEffect(() => {
-    load()
-  }, [load])
+    const controller = new AbortController()
+    const { signal } = controller
+    async function load() {
+      try {
+        const { data } = await apiFetch<ExamTask[]>('/exams/tasks', { signal })
+        if (!signal.aborted) setTasks(data)
+      } catch (err) {
+        if (!signal.aborted) setError(err instanceof Error ? err.message : '加载失败')
+      } finally {
+        if (!signal.aborted) setLoading(false)
+      }
+    }
+    void load()
+    return () => controller.abort()
+  }, [])
 
   const filteredTasks = useMemo(() => {
     const query = examCodeFilter.trim().toLowerCase()
@@ -114,26 +113,20 @@ export default function TaskListPage() {
       ) : (
         <ul className="task-list">
           {filteredTasks.map((task) => {
-            const id = String(task.id ?? task.examId ?? '')
-            const title = String(task.title ?? '')
-            const examCode = task.examCode ? String(task.examCode) : '—'
-            const lifecycle = String(task.lifecycle ?? task.status ?? '')
-            const paused = task.runStatus === 'paused'
-            const locked = Boolean(task.resultLocked)
+            const { id, title, examCode, lifecycle } = task
             return (
               <li key={id} className="card task-card">
                 <div className="task-info">
                   <h2>{title || examCode}</h2>
-                  <p className="task-meta">考试码：{examCode}</p>
-                  <FiveDomainStatus
-                    lifecycle={lifecycle}
-                    runStatus={paused ? 'paused' : String(task.runStatus ?? 'normal')}
-                    remainingAttempts={task.remainingAttempts != null ? Number(task.remainingAttempts) : null}
-                    usedAttempts={task.usedAttempts != null ? Number(task.usedAttempts) : null}
-                    resultState={task.resultState != null ? String(task.resultState) : null}
-                    resultLocked={locked}
-                    participationLabel={task.participationLabel != null ? String(task.participationLabel) : null}
-                  />
+                  {lifecycle !== 'cancelled' && <p className="task-meta">考试码：{examCode || '—'}</p>}
+                  <FiveDomainStatus {...task} />
+                  {task.canStartNewAttempt && task.remainingAttempts > 0 && <p className="task-meta">可在电脑端开卷</p>}
+                  {task.attemptStatus === 'voided' && lifecycle !== 'cancelled' && (
+                    <p className="task-meta">上次作答已作废。{task.employeeVisibleReason}</p>
+                  )}
+                  {task.latestAttemptId && !task.activeAttemptId && (
+                    <Link to={`/attempts/${task.latestAttemptId}/result`}>查看最近一次作答结果</Link>
+                  )}
                   {task.stopAttemptAt != null && (
                     <p className="task-meta">停止开卷：{formatEnterpriseTime(String(task.stopAttemptAt))}</p>
                   )}

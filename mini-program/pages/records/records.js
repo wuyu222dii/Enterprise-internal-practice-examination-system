@@ -1,4 +1,4 @@
-const { lifecycleLabel } = require('../../utils/examLabels')
+const { lifecycleLabel, examResultView } = require('../../utils/examLabels')
 const { formatEnterpriseTime } = require('../../utils/formatTime')
 const app = getApp()
 
@@ -8,8 +8,14 @@ Page({
     practiceRecords: [],
     mockRecords: [],
     examRecords: [],
+    examPage: 1,
+    examHasMore: false,
     loading: false,
     error: '',
+  },
+
+  onLoad(options) {
+    if (options.tab === 'exam') this.setData({ tab: 'exam' })
   },
 
   onShow() {
@@ -25,7 +31,7 @@ Page({
   },
 
   loadRecords() {
-    this.setData({ loading: true, error: '' })
+    this.setData({ loading: true, error: '', examRecords: [], examHasMore: false })
     Promise.all([
       this.fetchPracticeRecords(),
       this.fetchMockRecords(),
@@ -75,43 +81,40 @@ Page({
     })
   },
 
-  fetchExamRecords() {
+  onMoreExams() {
+    if (this.data.loading || !this.data.examHasMore) return
+    this.setData({ loading: true, error: '' })
+    this.fetchExamRecords(this.data.examPage + 1)
+      .catch(() => this.setData({ error: '加载失败，请重试' }))
+      .finally(() => this.setData({ loading: false }))
+  },
+
+  fetchExamRecords(page = 1) {
     return new Promise((resolve, reject) => {
       wx.request({
-        url: `${app.globalData.apiBase}/exams/records?page=1&pageSize=20`,
+        url: `${app.globalData.apiBase}/exams/records?page=${page}&pageSize=20`,
         header: app.authHeader(),
         success: (res) => {
           if (res.statusCode === 200 && res.data?.data) {
-            const examRecords = (res.data.data.items || []).map((item) => {
-              const visibility = item.visibility || {}
-              const locked = item.resultLocked || item.resultState === 'locked'
-              const closing = item.resultState === 'closing' || item.lifecycle === 'closing'
-              const cancelled = item.resultState === 'cancelled' || item.lifecycle === 'cancelled'
-              let fact = '已提交作答'
-              if (item.attemptStatus === 'inProgress') fact = '作答进行中'
-              if (item.attemptStatus === 'voided') fact = '该次作答已作废'
-              let notice = ''
-              if (locked) notice = '结果锁定，异常处理中，请等待企业通知'
-              else if (closing) notice = '考试正在收尾，成绩暂不披露'
-              else if (cancelled) notice = item.employeeVisibleReason || '本场考试已取消'
-              let summary = ''
-              if (visibility.summaryVisible && item.totalScore != null) {
-                summary = `官方成绩 ${item.totalScore}/${item.maxScore}`
-                if (visibility.passConclusionVisible && item.passed != null) {
-                  summary += item.passed ? ' · 通过' : ' · 未通过'
-                }
-              }
-              return {
-                ...item,
-                lifecycleLabel: lifecycleLabel(item.lifecycle),
-                fact,
-                notice,
-                summary,
-                submittedAtText: formatEnterpriseTime(item.submittedAt),
-                canReview: !!visibility.perItemReviewAllowed,
-              }
-            })
-            this.setData({ examRecords })
+            const rows = (res.data.data.items || []).map((item) => ({
+              attemptId: item.attemptId,
+              examTitle: item.examTitle,
+              attemptNumber: item.attemptNumber,
+              lifecycleLabel: lifecycleLabel(item.lifecycle),
+              fact: {
+                inProgress: '作答进行中',
+                submitting: '交卷处理中',
+                completed: '已提交作答',
+                voided: '该次作答已作废',
+                terminated: '该次作答已终止',
+              }[item.attemptStatus] || '暂无提交记录',
+              submittedAtText: formatEnterpriseTime(item.submittedAt),
+              opportunity: item.canStartNewAttempt && item.remainingAttempts > 0
+                ? `可在电脑端再次考试，剩余 ${item.remainingAttempts} 次` : '',
+              ...examResultView(item),
+            }))
+            const examRecords = page === 1 ? rows : this.data.examRecords.concat(rows)
+            this.setData({ examRecords, examPage: page, examHasMore: examRecords.length < res.data.data.total })
             resolve()
           } else {
             reject()
@@ -125,7 +128,7 @@ Page({
   onOpenPracticeReview(e) {
     const id = e.currentTarget.dataset.id
     const status = e.currentTarget.dataset.status
-    if (!id || status !== 'finished') return
+    if (!id || !['finished', 'abandoned'].includes(status)) return
     wx.navigateTo({ url: `/pages/review/review?kind=practice&id=${id}` })
   },
 

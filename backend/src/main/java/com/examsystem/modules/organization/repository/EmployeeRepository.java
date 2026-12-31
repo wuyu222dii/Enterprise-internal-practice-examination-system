@@ -1,9 +1,12 @@
 package com.examsystem.modules.organization.repository;
 
 import com.examsystem.modules.organization.entity.Employee;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -12,15 +15,36 @@ import java.util.Optional;
 
 public interface EmployeeRepository extends JpaRepository<Employee, String> {
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    Optional<Employee> findLockedById(String id);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    Optional<Employee> findLockedByEmployeeNo(String employeeNo);
+
+    boolean existsByDepartmentId(String departmentId);
+
+    @Modifying
+    @Query(value = "UPDATE wrong_book_entries SET updated_at = CURRENT_TIMESTAMP "
+            + "WHERE employee_id = :id AND status = 'pending'", nativeQuery = true)
+    int restartPendingRetention(@Param("id") String employeeId);
+
+    @Query("""
+            SELECT e FROM Employee e WHERE e.status = 'active'
+              AND (e.id IN :ids OR e.employeeNo IN :numbers OR e.departmentId IN :departments)
+            ORDER BY e.employeeNo
+            """)
+    List<Employee> findAssignees(@Param("ids") List<String> ids, @Param("numbers") List<String> numbers,
+                                 @Param("departments") List<String> departments, Pageable page);
+
     Optional<Employee> findByEmployeeNo(String employeeNo);
 
-    Optional<Employee> findByPhone(String phone);
+    Optional<Employee> findByPhoneLookup(String phoneLookup);
 
     Optional<Employee> findByMiniProgramOpenId(String miniProgramOpenId);
 
     long countByDepartmentIdAndStatus(String departmentId, String status);
 
-    long countByHasOutageDispositionTrueAndStatus(String status);
+    long countByAdminTrueAndHasOutageDispositionTrueAndStatus(String status);
 
     long countByAdminTrueAndStatus(String status);
 
@@ -53,6 +77,6 @@ public interface EmployeeRepository extends JpaRepository<Employee, String> {
      * Only the two columns batch import needs for duplicate detection, so a 5,000-employee
      * population does not get hydrated into entities.
      */
-    @Query("SELECT e.employeeNo, e.phone FROM Employee e")
+    @Query("SELECT e.employeeNo, e.phoneLookup FROM Employee e")
     List<Object[]> findAllIdentifiers();
 }

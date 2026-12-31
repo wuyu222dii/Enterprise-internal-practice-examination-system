@@ -1,18 +1,16 @@
 package com.examsystem.modules.report;
 
 import com.examsystem.common.ExcelCellHelper;
+import com.examsystem.modules.audit.AuditService;
 import com.examsystem.common.JsonHelper;
 import com.examsystem.common.storage.FileStore;
+import com.examsystem.modules.exam.ExamLifecycleSupport;
+import com.examsystem.modules.exam.ExamScores;
 import com.examsystem.modules.exam.entity.Exam;
 import com.examsystem.modules.exam.entity.ExamAssignment;
 import com.examsystem.modules.exam.entity.ExamAttempt;
-import com.examsystem.modules.exam.entity.ExamPublishedVersion;
 import com.examsystem.modules.exam.entity.ExamResult;
-import com.examsystem.modules.exam.repository.ExamAssignmentRepository;
-import com.examsystem.modules.exam.repository.ExamAttemptRepository;
-import com.examsystem.modules.exam.repository.ExamPublishedVersionRepository;
 import com.examsystem.modules.exam.repository.ExamRepository;
-import com.examsystem.modules.exam.repository.ExamResultRepository;
 import com.examsystem.modules.report.entity.ExportJob;
 import com.examsystem.modules.report.repository.ExportJobRepository;
 import org.apache.poi.ss.usermodel.Row;
@@ -28,10 +26,7 @@ import org.springframework.stereotype.Component;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.math.BigDecimal;
-import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -40,8 +35,7 @@ public class ExportJobRunner {
 
     private static final Logger log = LoggerFactory.getLogger(ExportJobRunner.class);
 
-    /** Rows fetched from the database per query. */
-    private static final int PAGE_SIZE = 500;
+    private static final int PAGE_SIZE = 100;
     /** Rows kept in memory per sheet before being flushed to the temporary file. */
     private static final int SXSSF_WINDOW = 200;
 
@@ -56,33 +50,31 @@ public class ExportJobRunner {
             "员工姓名", "工号", "部门快照", "考试名称", "尝试序号",
             "尝试状态", "是否有效", "是否官方尝试", "作废/终止原因",
             "开始时间", "到期时间", "提交时间", "提交原因",
-            "平台故障补时(秒)", "有效答题用时(秒)"
+            "平台故障补时(秒)", "有效答题用时(秒)",
+            "本次得分", "是否达到及格分", "正确题数", "错误题数", "未答题数"
     };
 
     private final ExportJobRepository exportJobRepository;
     private final ExamRepository examRepository;
-    private final ExamPublishedVersionRepository publishedVersionRepository;
-    private final ExamAssignmentRepository assignmentRepository;
-    private final ExamAttemptRepository attemptRepository;
-    private final ExamResultRepository resultRepository;
+    private final ExamScores scores;
+    private final ExamLifecycleSupport lifecycleSupport;
     private final FileStore fileStore;
+    private final AuditService auditService;
 
     public ExportJobRunner(
             ExportJobRepository exportJobRepository,
             ExamRepository examRepository,
-            ExamPublishedVersionRepository publishedVersionRepository,
-            ExamAssignmentRepository assignmentRepository,
-            ExamAttemptRepository attemptRepository,
-            ExamResultRepository resultRepository,
+            ExamScores scores,
+            ExamLifecycleSupport lifecycleSupport,
+            AuditService auditService,
             FileStore fileStore
     ) {
         this.exportJobRepository = exportJobRepository;
         this.examRepository = examRepository;
-        this.publishedVersionRepository = publishedVersionRepository;
-        this.assignmentRepository = assignmentRepository;
-        this.attemptRepository = attemptRepository;
-        this.resultRepository = resultRepository;
+        this.scores = scores;
+        this.lifecycleSupport = lifecycleSupport;
         this.fileStore = fileStore;
+        this.auditService = auditService;
     }
 
     /**
@@ -96,55 +88,90 @@ public class ExportJobRunner {
             log.warn("Export job {} disappeared before it could run", jobId);
             return;
         }
-        String fileKey = "exports/" + job.getId() + ".xlsx";
         try {
-            ExportContext context = loadContext(job.getExamId());
-            fileStore.write(fileKey, out -> writeWorkbook(out, context));
+            Exam exam = examRepository.findById(job.getExamId()).orElseThrow();
+            boolean cancelled = "cancelled".equals(exam.getLifecycle());
+            if (exam.isResultLocked() && !cancelled) {
+                throw new IllegalStateException("成绩已锁定，暂停导出");
+            }
+            String fileKey = "exports/" + job.getId() + (cancelled ? "-history.xlsx" : ".xlsx");
+            fileStore.write(fileKey, out -> writeWorkbook(out, exam));
             job.setFileKey(fileKey);
+            job.setExpiresAt(Instant.now().plus(java.time.Duration.ofHours(24)));
             job.setStatus("completed");
         } catch (Exception e) {
-            log.warn("Export job {} failed", jobId, e);
+            log.warn("Export job {} failed: {}", jobId, e.getClass().getSimpleName());
             job.setStatus("failed");
         }
         exportJobRepository.save(job);
+        auditService.logAs(null, "system", "export.generate", "ExportJob", jobId,
+                "completed".equals(job.getStatus()) ? "success" : "failure", "examId=" + job.getExamId());
     }
 
-    private ExportContext loadContext(String examId) {
-        Exam exam = examRepository.findById(examId).orElse(null);
-        String examTitle = exam != null ? exam.getTitle() : "";
-        String publishedVersionId = exam != null ? exam.getPublishedVersionId() : null;
-
-        BigDecimal passingScore = BigDecimal.ZERO;
-        if (publishedVersionId != null) {
-            ExamPublishedVersion version = publishedVersionRepository.findById(publishedVersionId).orElse(null);
-            if (version != null) {
-                Object configured = JsonHelper.toMap(version.getConfigJson()).get("passingScore");
-                if (configured instanceof Number number) {
-                    passingScore = BigDecimal.valueOf(number.doubleValue());
-                } else if (configured != null) {
-                    passingScore = new BigDecimal(String.valueOf(configured));
-                }
-            }
-        }
-        return new ExportContext(examId, examTitle, publishedVersionId, passingScore);
-    }
-
-    private void writeWorkbook(OutputStream out, ExportContext context) throws IOException {
-        // First pass over the attempts determines each employee's official attempt, which the
-        // detail sheet needs while it is being streamed.
-        Map<String, EmployeeAggregate> aggregates = aggregateAttempts(context);
-        Map<String, ExamAssignment> assignees = loadAssignees(context.publishedVersionId());
-
+    private void writeWorkbook(OutputStream out, Exam exam) throws IOException {
+        BigDecimal threshold = scores.passingScore(exam);
+        String lifecycle = lifecycleSupport.resolveLifecycle(exam);
+        boolean cancelled = "cancelled".equals(lifecycle);
         SXSSFWorkbook workbook = new SXSSFWorkbook(SXSSF_WINDOW);
         try {
-            Sheet summarySheet = workbook.createSheet("官方成绩汇总");
-            writeHeader(summarySheet, SUMMARY_HEADERS);
-            Sheet attemptSheet = workbook.createSheet("全部尝试明细");
-            writeHeader(attemptSheet, ATTEMPT_HEADERS);
+            Sheet summary = workbook.createSheet(cancelled ? "已取消考试历史汇总" : "官方成绩汇总");
+            writeHeader(summary, SUMMARY_HEADERS);
+            Sheet details = workbook.createSheet(cancelled ? "已取消考试历史明细" : "全部尝试明细");
+            writeHeader(details, ATTEMPT_HEADERS);
+            int summaryIndex = 1, detailIndex = 1, index = 0;
+            Page<ExamScores.Row> page;
+            do {
+                page = scores.page(exam, PageRequest.of(index++, PAGE_SIZE));
+                for (ExamScores.Row score : page) {
+                    ExamScores.Employee person = score.employee();
+                    ExamAttempt official = cancelled ? null : person.officialAttempt();
+                    Row row = summary.createRow(summaryIndex++);
+                    writeIdentity(row, score.assignment(), exam);
+                    String status = person.participationStatus(lifecycle);
+                    setText(row, 4, status);
+                    if (official != null) {
+                        ExamResult result = person.officialResult();
+                        setNumber(row, 5, result.getTotalScore());
+                        setNumber(row, 6, result.getMaxScore());
+                        writeConclusion(row, 7, result, threshold);
+                        setNumber(row, 8, official.getAttemptNumber());
+                        setText(row, 9, formatInstant(official.getStartedAt()));
+                        setText(row, 10, formatInstant(official.getSubmittedAt()));
+                        setNumber(row, 11, ExamScores.effectiveSeconds(official));
+                    }
+                    setNumber(row, 12, cancelled ? 0 : person.validAttempts());
+                    setNumber(row, 13, person.totalAttempts());
+                    if (cancelled) {
+                        setText(row, 14, "已取消，不计入官方统计");
+                    } else if (official == null) {
+                        setText(row, 14, person.totalAttempts() == 0 ? status : "无有效成绩");
+                    } else if (threshold == null) {
+                        setText(row, 14, "及格线待核对");
+                    }
 
-            writeSummarySheet(summarySheet, context, aggregates);
-            writeAttemptSheet(attemptSheet, context, aggregates, assignees);
-
+                    for (ExamAttempt attempt : person.attempts()) {
+                        Row detail = details.createRow(detailIndex++);
+                        writeIdentity(detail, score.assignment(), exam);
+                        ExamResult result = person.result(attempt);
+                        setNumber(detail, 4, attempt.getAttemptNumber());
+                        setText(detail, 5, attempt.getAttemptStatus());
+                        setText(detail, 6, !cancelled && ExamScores.valid(attempt, result) ? "是" : "否");
+                        setText(detail, 7, attempt == official ? "是" : "否");
+                        setText(detail, 8, attempt.getVoidReason());
+                        setText(detail, 9, formatInstant(attempt.getStartedAt()));
+                        setText(detail, 10, formatInstant(attempt.getExpiresAt()));
+                        setText(detail, 11, formatInstant(attempt.getSubmittedAt()));
+                        setText(detail, 12, attempt.getSubmitReason());
+                        setNumber(detail, 13, attempt.getCompensationSeconds());
+                        setNumber(detail, 14, ExamScores.effectiveSeconds(attempt));
+                        if (result != null) {
+                            setNumber(detail, 15, result.getTotalScore());
+                            writeConclusion(detail, 16, result, threshold);
+                            writeAnswerCounts(detail, result);
+                        }
+                    }
+                }
+            } while (page.hasNext());
             workbook.write(out);
         } finally {
             try {
@@ -155,145 +182,34 @@ public class ExportJobRunner {
         }
     }
 
-    private Map<String, EmployeeAggregate> aggregateAttempts(ExportContext context) {
-        Map<String, EmployeeAggregate> aggregates = new HashMap<>();
-        forEachAttemptPage(context.examId(), (attempts, results) -> {
-            for (ExamAttempt attempt : attempts) {
-                aggregates
-                        .computeIfAbsent(attempt.getEmployeeId(), key -> new EmployeeAggregate())
-                        .accept(attempt, results.get(attempt.getId()));
-            }
-        });
-        return aggregates;
+    private void writeIdentity(Row row, ExamAssignment assignment, Exam exam) {
+        setText(row, 0, assignment.getDisplayNameSnapshot());
+        setText(row, 1, assignment.getEmployeeNoSnapshot());
+        setText(row, 2, assignment.getDepartmentPathSnapshot());
+        setText(row, 3, exam.getTitle());
     }
 
-    private void writeSummarySheet(Sheet sheet, ExportContext context, Map<String, EmployeeAggregate> aggregates) {
-        if (context.publishedVersionId() == null) {
-            return;
+    private void writeConclusion(Row row, int column, ExamResult result, BigDecimal threshold) {
+        Boolean passed = ExamScores.passed(result, threshold);
+        if (passed != null) {
+            setText(row, column, passed ? "通过" : "未通过");
         }
-        int rowIndex = 1;
-        int pageIndex = 0;
-        Page<ExamAssignment> page;
-        do {
-            page = assignmentRepository.findByPublishedVersionIdOrderByEmployeeNoSnapshotAsc(
-                    context.publishedVersionId(), PageRequest.of(pageIndex, PAGE_SIZE));
-            for (ExamAssignment assignment : page.getContent()) {
-                EmployeeAggregate aggregate = aggregates.get(assignment.getEmployeeId());
-                Row row = sheet.createRow(rowIndex++);
-                int column = 0;
-                setText(row, column++, assignment.getDisplayNameSnapshot());
-                setText(row, column++, assignment.getEmployeeNoSnapshot());
-                setText(row, column++, assignment.getDepartmentPathSnapshot());
-                setText(row, column++, context.examTitle());
-                setText(row, column++, participationStatus(aggregate));
-
-                ExamAttempt official = aggregate != null ? aggregate.officialAttempt() : null;
-                ExamResult officialResult = aggregate != null ? aggregate.officialResult() : null;
-                if (officialResult != null) {
-                    setNumber(row, column++, officialResult.getTotalScore());
-                    setNumber(row, column++, officialResult.getMaxScore());
-                    setText(row, column++, officialResult.getTotalScore().compareTo(context.passingScore()) >= 0
-                            ? "通过" : "未通过");
-                } else {
-                    // Requirement 16.3: never fabricate a zero score or a failed conclusion.
-                    column += 3;
-                }
-                if (official != null) {
-                    setNumber(row, column++, official.getAttemptNumber());
-                    setText(row, column++, formatInstant(official.getStartedAt()));
-                    setText(row, column++, formatInstant(official.getSubmittedAt()));
-                    setNumber(row, column++, effectiveSeconds(official));
-                } else {
-                    column += 4;
-                }
-                setNumber(row, column++, aggregate != null ? aggregate.validAttempts() : 0);
-                setNumber(row, column++, aggregate != null ? aggregate.totalAttempts() : 0);
-                setText(row, column, noOfficialResultFlag(aggregate));
-            }
-            pageIndex++;
-        } while (page.hasNext());
     }
 
-    private void writeAttemptSheet(
-            Sheet sheet,
-            ExportContext context,
-            Map<String, EmployeeAggregate> aggregates,
-            Map<String, ExamAssignment> assignees
-    ) {
-        int[] rowIndex = {1};
-        forEachAttemptPage(context.examId(), (attempts, results) -> {
-            for (ExamAttempt attempt : attempts) {
-                ExamAssignment assignment = assignees.get(attempt.getEmployeeId());
-                EmployeeAggregate aggregate = aggregates.get(attempt.getEmployeeId());
-                boolean official = aggregate != null
-                        && aggregate.officialAttempt() != null
-                        && aggregate.officialAttempt().getId().equals(attempt.getId());
-
-                Row row = sheet.createRow(rowIndex[0]++);
-                int column = 0;
-                setText(row, column++, assignment != null ? assignment.getDisplayNameSnapshot() : "");
-                setText(row, column++, assignment != null ? assignment.getEmployeeNoSnapshot() : "");
-                setText(row, column++, assignment != null ? assignment.getDepartmentPathSnapshot() : "");
-                setText(row, column++, context.examTitle());
-                setNumber(row, column++, attempt.getAttemptNumber());
-                setText(row, column++, attempt.getAttemptStatus());
-                setText(row, column++, isValidAttempt(attempt) ? "是" : "否");
-                setText(row, column++, official ? "是" : "否");
-                setText(row, column++, attempt.getVoidReason() != null ? attempt.getVoidReason() : "");
-                setText(row, column++, formatInstant(attempt.getStartedAt()));
-                setText(row, column++, formatInstant(attempt.getExpiresAt()));
-                setText(row, column++, formatInstant(attempt.getSubmittedAt()));
-                setText(row, column++, attempt.getSubmitReason() != null ? attempt.getSubmitReason() : "");
-                setNumber(row, column++, attempt.getCompensationSeconds());
-                if (attempt.getSubmittedAt() != null) {
-                    setNumber(row, column, effectiveSeconds(attempt));
-                }
+    private void writeAnswerCounts(Row row, ExamResult result) {
+        int correct = 0, wrong = 0, blank = 0;
+        for (Map<String, Object> detail : JsonHelper.toMapList(result.getDetailJson())) {
+            if (!(detail.get("userAnswer") instanceof List<?> answer) || answer.isEmpty()) {
+                blank++;
+            } else if (Boolean.TRUE.equals(detail.get("isCorrect"))) {
+                correct++;
+            } else {
+                wrong++;
             }
-        });
-    }
-
-    private Map<String, ExamAssignment> loadAssignees(String publishedVersionId) {
-        if (publishedVersionId == null) {
-            return Map.of();
         }
-        Map<String, ExamAssignment> assignees = new HashMap<>();
-        int pageIndex = 0;
-        Page<ExamAssignment> page;
-        do {
-            page = assignmentRepository.findByPublishedVersionIdOrderByEmployeeNoSnapshotAsc(
-                    publishedVersionId, PageRequest.of(pageIndex, PAGE_SIZE));
-            for (ExamAssignment assignment : page.getContent()) {
-                assignees.put(assignment.getEmployeeId(), assignment);
-            }
-            pageIndex++;
-        } while (page.hasNext());
-        return assignees;
-    }
-
-    private void forEachAttemptPage(String examId, AttemptPageConsumer consumer) {
-        int pageIndex = 0;
-        Page<ExamAttempt> page;
-        do {
-            page = attemptRepository.findByExamIdOrderByEmployeeIdAscAttemptNumberAsc(
-                    examId, PageRequest.of(pageIndex, PAGE_SIZE));
-            List<ExamAttempt> attempts = page.getContent();
-            if (!attempts.isEmpty()) {
-                consumer.accept(attempts, loadResults(attempts));
-            }
-            pageIndex++;
-        } while (page.hasNext());
-    }
-
-    private Map<String, ExamResult> loadResults(List<ExamAttempt> attempts) {
-        List<String> attemptIds = new ArrayList<>(attempts.size());
-        for (ExamAttempt attempt : attempts) {
-            attemptIds.add(attempt.getId());
-        }
-        Map<String, ExamResult> results = new HashMap<>();
-        for (ExamResult result : resultRepository.findByExamAttemptIdIn(attemptIds)) {
-            results.put(result.getExamAttemptId(), result);
-        }
-        return results;
+        setNumber(row, 17, correct);
+        setNumber(row, 18, wrong);
+        setNumber(row, 19, blank);
     }
 
     private void writeHeader(Sheet sheet, String[] headers) {
@@ -308,114 +224,12 @@ public class ExportJobRunner {
     }
 
     private void setNumber(Row row, int column, Number value) {
-        row.createCell(column).setCellValue(value.doubleValue());
-    }
-
-    private String participationStatus(EmployeeAggregate aggregate) {
-        if (aggregate == null || aggregate.totalAttempts() == 0) {
-            return "缺考";
+        if (value != null) {
+            row.createCell(column).setCellValue(value.doubleValue());
         }
-        if (aggregate.officialResult() != null) {
-            return "已完成";
-        }
-        return aggregate.hasInProgress() ? "进行中" : "无有效成绩";
-    }
-
-    private String noOfficialResultFlag(EmployeeAggregate aggregate) {
-        if (aggregate == null || aggregate.totalAttempts() == 0) {
-            return "缺考";
-        }
-        return aggregate.officialResult() == null ? "无有效成绩" : "";
-    }
-
-    private static boolean isValidAttempt(ExamAttempt attempt) {
-        return !attempt.isVoided() && "completed".equals(attempt.getAttemptStatus());
-    }
-
-    private static long effectiveSeconds(ExamAttempt attempt) {
-        Instant submittedAt = attempt.getSubmittedAt();
-        if (submittedAt == null || attempt.getStartedAt() == null) {
-            return 0;
-        }
-        long elapsed = Duration.between(attempt.getStartedAt(), submittedAt).getSeconds();
-        // Platform-outage compensation extended the window but was not answering time.
-        return Math.max(0, elapsed - attempt.getCompensationSeconds());
     }
 
     private static String formatInstant(Instant instant) {
         return instant != null ? instant.toString() : "";
-    }
-
-    @FunctionalInterface
-    private interface AttemptPageConsumer {
-        void accept(List<ExamAttempt> attempts, Map<String, ExamResult> results);
-    }
-
-    private record ExportContext(
-            String examId,
-            String examTitle,
-            String publishedVersionId,
-            BigDecimal passingScore
-    ) {
-    }
-
-    /**
-     * Per-employee rollup built during the first pass over the attempts. The official attempt is the
-     * highest scoring valid attempt, and the earliest one when several reach that score.
-     */
-    private static final class EmployeeAggregate {
-        private int totalAttempts;
-        private int validAttempts;
-        private boolean hasInProgress;
-        private ExamAttempt officialAttempt;
-        private ExamResult officialResult;
-
-        void accept(ExamAttempt attempt, ExamResult result) {
-            totalAttempts++;
-            if ("inProgress".equals(attempt.getAttemptStatus()) || "submitting".equals(attempt.getAttemptStatus())) {
-                hasInProgress = true;
-            }
-            if (!isValidAttempt(attempt) || result == null || !result.isOfficialValid()) {
-                return;
-            }
-            validAttempts++;
-            if (officialResult == null || isBetterOfficial(attempt, result)) {
-                officialAttempt = attempt;
-                officialResult = result;
-            }
-        }
-
-        private boolean isBetterOfficial(ExamAttempt attempt, ExamResult result) {
-            int scoreComparison = result.getTotalScore().compareTo(officialResult.getTotalScore());
-            if (scoreComparison != 0) {
-                return scoreComparison > 0;
-            }
-            Instant candidate = attempt.getSubmittedAt();
-            Instant incumbent = officialAttempt.getSubmittedAt();
-            if (candidate == null || incumbent == null) {
-                return false;
-            }
-            return candidate.isBefore(incumbent);
-        }
-
-        int totalAttempts() {
-            return totalAttempts;
-        }
-
-        int validAttempts() {
-            return validAttempts;
-        }
-
-        boolean hasInProgress() {
-            return hasInProgress;
-        }
-
-        ExamAttempt officialAttempt() {
-            return officialAttempt;
-        }
-
-        ExamResult officialResult() {
-            return officialResult;
-        }
     }
 }

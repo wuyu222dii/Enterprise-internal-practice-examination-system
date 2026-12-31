@@ -49,10 +49,11 @@ public class ReportController {
     @GetMapping("/admin/exams/{id}/attempts")
     public ApiResponse<PageDto<Map<String, Object>>> listAttempts(
             @PathVariable String id,
+            @RequestParam(required = false) String employeeId,
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "20") int pageSize
     ) {
-        return ApiResponse.ok(reportService.listAttempts(id, page, pageSize), metaFactory.build());
+        return ApiResponse.ok(reportService.listAttempts(id, employeeId, page, pageSize), metaFactory.build());
     }
 
     @GetMapping("/admin/exams/{id}/attempts/{attemptId}")
@@ -72,8 +73,8 @@ public class ReportController {
         reportService.voidAttempt(
                 id,
                 attemptId,
-                String.valueOf(body.get("employeeVisibleReason")),
-                String.valueOf(body.get("internalReason"))
+                body.get("employeeVisibleReason") instanceof String visible ? visible : null,
+                body.get("internalReason") instanceof String reason ? reason : null
         );
         return ApiResponse.ok(Collections.emptyMap(), metaFactory.build());
     }

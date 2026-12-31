@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -29,24 +30,11 @@ public class OutageController {
         this.metaFactory = metaFactory;
     }
 
-    @PostMapping
-    public ApiResponse<Map<String, Object>> createEvent(@RequestBody Map<String, Object> body) {
-        @SuppressWarnings("unchecked")
-        List<String> affectedExamIds = body != null && body.get("affectedExamIds") instanceof List<?>
-                ? ((List<?>) body.get("affectedExamIds")).stream().map(String::valueOf).toList()
-                : List.of();
-        return ApiResponse.ok(outageService.createEvent(affectedExamIds), metaFactory.build());
-    }
+    public record Detection(List<String> affectedExamIds, Instant candidateStartedAt, String reason) {}
 
-    @PostMapping("/detect")
-    public ApiResponse<Map<String, Object>> detect(@RequestBody(required = false) Map<String, Object> body) {
-        List<String> affectedExamIds = body != null && body.get("affectedExamIds") instanceof List<?>
-                ? ((List<?>) body.get("affectedExamIds")).stream().map(String::valueOf).toList()
-                : List.of();
-        String reason = body != null && body.get("reason") != null
-                ? String.valueOf(body.get("reason"))
-                : "injected health failure";
-        return ApiResponse.ok(outageService.detectAndPause(affectedExamIds, reason, true), metaFactory.build());
+    @PostMapping({"", "/detect"})
+    public ApiResponse<Map<String, Object>> detect(@RequestBody Detection body) {
+        return ApiResponse.ok(outageService.inject(body.affectedExamIds(), body.candidateStartedAt(), body.reason()), metaFactory.build());
     }
 
     @GetMapping

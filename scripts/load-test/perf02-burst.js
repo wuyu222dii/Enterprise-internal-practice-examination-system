@@ -58,6 +58,7 @@ export const options = {
 };
 
 export default function () {
+  if (exec.scenario.iterationInTest >= RATE) return; // The last scheduler tick can fall on the end boundary.
   // VUs are recycled, so the unique iteration index is what maps one employee to one attempt.
   const token = login(employeeNo((exec.scenario.iterationInTest % ASSIGNEE_COUNT) + 1));
   if (!token) {

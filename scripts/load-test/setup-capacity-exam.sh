@@ -23,12 +23,12 @@ log() { printf '%s\n' "$*" >&2; }
 api() {
   local method="$1" path="$2" body="${3:-}"
   if [[ -n "$body" ]]; then
-    curl -sS -X "$method" "$BASE$path" \
+    curl -fsS -X "$method" "$BASE$path" \
       -H "Authorization: Bearer $TOKEN" \
       -H 'Content-Type: application/json' \
       --data-binary "$body"
   else
-    curl -sS -X "$method" "$BASE$path" -H "Authorization: Bearer $TOKEN"
+    curl -fsS -X "$method" "$BASE$path" -H "Authorization: Bearer $TOKEN"
   fi
 }
 
@@ -70,7 +70,7 @@ RULES="$(jq -nc \
      durationMinutes: 120,
      maxAttempts: 10,
      passingScore: 60,
-     ruleLines: [range(0; $lines) | {bankId: "qb_cap", type: "singleChoice", drawCount: $draw, scorePerQuestion: 1}]
+     ruleLines: [range(0; $lines) | {bankId: ("qb_cap_" + ((. / 10 | floor) + 1 | tostring)), categoryId: ("cat_cap_" + ((. + 1)|tostring)), type: "singleChoice", drawCount: $draw, scorePerQuestion: 1}]
    }')"
 api PUT "/admin/exams/$EXAM_ID/wizard/rules" "$RULES" >/dev/null
 log "configured $RULE_LINES rule lines"
@@ -78,8 +78,9 @@ log "configured $RULE_LINES rule lines"
 # 2,000 of the 5,000 capacity employees.
 ASSIGNEES="$(jq -nc --argjson count "$ASSIGNEE_COUNT" \
   '{mode: "selected", employeeIds: [range(1; $count + 1) | "emp_cap_" + (.|tostring)]}')"
+start=$(python3 -c "import time; print(time.perf_counter())")
 api PUT "/admin/exams/$EXAM_ID/wizard/assignees" "$ASSIGNEES" >/dev/null
-log "configured $ASSIGNEE_COUNT assignees"
+log "assignees_seconds=$(python3 -c "import time; print(f'{time.perf_counter() - $start:.3f}')")"
 
 api PUT "/admin/exams/$EXAM_ID/wizard/visibility" \
   '{"perItemReviewAllowed":true,"passingScoreVisible":true,"passConclusionVisible":true}' >/dev/null
@@ -99,7 +100,7 @@ log "preflight ready in ${preflight_seconds}s (target <= 30s)"
 start=$(python3 -c 'import time; print(time.perf_counter())')
 api POST "/admin/exams/$EXAM_ID/publish" >/dev/null
 publish_seconds=$(python3 -c "import time; print(f'{time.perf_counter() - $start:.3f}')")
-log "published in ${publish_seconds}s (target <= 10s for assignee expansion)"
+log "published in ${publish_seconds}s (target <= 30s for freeze)"
 
 log ""
 log "=== CAP-01 setup timings ==="

@@ -1,7 +1,6 @@
 package com.examsystem;
 
 import com.examsystem.common.ExcelCellHelper;
-import com.examsystem.modules.importjob.entity.ImportTask;
 import com.examsystem.modules.importjob.repository.ImportTaskRepository;
 import com.examsystem.modules.retention.RetentionService;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -117,13 +116,15 @@ class ImportIntegrationTest {
                         .header("Idempotency-Key", idempotencyKey)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"confirmToken\":\"" + confirmToken + "\"}"))
-                .andExpect(status().isOk());
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.importedCount").value(1));
         mockMvc.perform(post("/import/tasks/" + taskId + "/confirm")
                         .header("Authorization", "Bearer " + adminToken)
                         .header("Idempotency-Key", idempotencyKey)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"confirmToken\":\"" + confirmToken + "\"}"))
-                .andExpect(status().isOk());
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.importedCount").value(1));
 
         mockMvc.perform(post("/import/tasks/" + taskId + "/confirm")
                         .header("Authorization", "Bearer " + adminToken)
@@ -235,11 +236,23 @@ class ImportIntegrationTest {
                 Timestamp.from(Instant.now().minus(31, ChronoUnit.DAYS)),
                 taskId
         );
-        ImportTask reloaded = importTaskRepository.findById(taskId).orElseThrow();
-        reloaded.setCreatedAt(Instant.now().minus(31, ChronoUnit.DAYS));
-        importTaskRepository.save(reloaded);
+        retentionService.purgeExpired();
+        assertThat(importTaskRepository.findById(taskId).orElseThrow().getStatus()).isEqualTo("preview_ready");
+        jdbcTemplate.update("UPDATE import_tasks SET last_activity_at = created_at WHERE id = ?", taskId);
 
         retentionService.purgeExpired();
+        assertThat(importTaskRepository.findById(taskId).orElseThrow().getStatus()).isEqualTo("expired");
+        assertThat(importTaskRepository.findById(taskId).orElseThrow().getFileKey()).isNotNull();
+        jdbcTemplate.update("UPDATE import_tasks SET created_at = ?, last_activity_at = ? WHERE id = ?",
+                Timestamp.from(Instant.now().minus(190, ChronoUnit.DAYS)),
+                Timestamp.from(Instant.now().minus(181, ChronoUnit.DAYS)), taskId);
+        retentionService.purgeExpired();
+        var retained = importTaskRepository.findById(taskId).orElseThrow();
+        assertThat(retained.getFileKey()).isNull();
+        assertThat(retained.getImportableCount()).isEqualTo(1);
+        mockMvc.perform(get("/import/tasks/" + taskId + "/errors")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isNotFound());
 
         mockMvc.perform(post("/import/tasks/" + taskId + "/confirm")
                         .header("Authorization", "Bearer " + adminToken)
@@ -329,8 +342,8 @@ class ImportIntegrationTest {
                         .param("questionBankId", "qb_demo")
                         .header("Authorization", "Bearer " + adminToken))
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.data.importableCount").value(1))
-                .andExpect(jsonPath("$.data.errorCount").value(2));
+                .andExpect(jsonPath("$.data.importableCount").value(0))
+                .andExpect(jsonPath("$.data.errorCount").value(3));
     }
 
     @Test

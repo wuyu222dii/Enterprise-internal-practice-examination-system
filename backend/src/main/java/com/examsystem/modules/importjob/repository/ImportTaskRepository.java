@@ -24,9 +24,11 @@ public interface ImportTaskRepository extends JpaRepository<ImportTask, String> 
     Page<ImportTask> findByQuestionBankIdAndStatusOrderByCreatedAtDesc(
             String questionBankId, String status, Pageable pageable);
 
-    List<ImportTask> findByStatusInAndCreatedAtBefore(Collection<String> statuses, Instant createdAt);
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    List<ImportTask> findByStatusInAndLastActivityAtBefore(Collection<String> statuses, Instant createdAt);
 
-    List<ImportTask> findByFileKeyIsNotNullAndCreatedAtBefore(Instant createdAt);
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    List<ImportTask> findByFileKeyIsNotNullAndLastActivityAtBefore(Instant createdAt);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT t FROM ImportTask t WHERE t.id = :id")

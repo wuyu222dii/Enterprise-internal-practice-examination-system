@@ -36,7 +36,7 @@ class OrganizationIntegrationTest {
 
     @Test
     void disableEmployeeRevokesAccess() throws Exception {
-        mockMvc.perform(post("/employees")
+        var created = mockMvc.perform(post("/employees")
                         .header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -47,15 +47,29 @@ class OrganizationIntegrationTest {
                                   "phone": "13800001111"
                                 }
                                 """))
-                .andExpect(status().isCreated());
-
-        mockMvc.perform(patch("/employees/emp_admin")
+                .andExpect(status().isCreated()).andReturn();
+        var data = objectMapper.readTree(created.getResponse().getContentAsString()).path("data");
+        String id = data.path("employee").path("id").asText();
+        String login = """
+                {"employeeNo":"TMP001","password":"%s","clientType":"examWeb"}
+                """.formatted(data.path("temporaryPassword").asText());
+        var loggedIn = mockMvc.perform(post("/auth/login").contentType(MediaType.APPLICATION_JSON).content(login))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.session.mustChangePassword").value(true)).andReturn();
+        String token = objectMapper.readTree(loggedIn.getResponse().getContentAsString()).path("data").path("token").asText();
+        mockMvc.perform(get("/auth/session").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk());
+        mockMvc.perform(patch("/employees/" + id)
                         .header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"status": "active"}
+                                {"status": "disabled"}
                                 """))
                 .andExpect(status().isOk());
+        mockMvc.perform(get("/auth/session").header("Authorization", "Bearer " + token))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(post("/auth/login").contentType(MediaType.APPLICATION_JSON).content(login))
+                .andExpect(status().isUnauthorized());
     }
 
     @Test

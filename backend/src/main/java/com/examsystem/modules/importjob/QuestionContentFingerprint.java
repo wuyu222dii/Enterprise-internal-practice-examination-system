@@ -1,7 +1,7 @@
 package com.examsystem.modules.importjob;
 
+import com.examsystem.common.JsonHelper;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -16,28 +16,18 @@ final class QuestionContentFingerprint {
     }
 
     static String contentKey(String type, String stem, List<Map<String, Object>> options) {
-        StringBuilder builder = new StringBuilder();
-        builder.append(normalize(type)).append('\u0001');
-        builder.append(normalize(stem)).append('\u0001');
-        if (options != null) {
-            for (Map<String, Object> option : options) {
-                builder.append(normalize(String.valueOf(option.get("key")))).append(':');
-                builder.append(normalize(String.valueOf(option.get("text")))).append('|');
-            }
+        List<String> components = new ArrayList<>(List.of(normalize(type), normalize(stem)));
+        for (Map<String, Object> option : options) {
+            components.add(normalize(String.valueOf(option.get("key"))));
+            components.add(normalize(String.valueOf(option.get("text"))));
         }
-        return builder.toString();
+        return JsonHelper.toJson(components);
     }
 
-    static String answerKey(List<String> answers) {
-        if (answers == null || answers.isEmpty()) {
-            return "";
-        }
-        List<String> normalized = new ArrayList<>(answers.size());
-        for (String answer : answers) {
-            normalized.add(normalize(answer));
-        }
-        normalized.sort(Comparator.naturalOrder());
-        return String.join("\u0001", normalized);
+    static String answerKey(String type, List<String> answers) {
+        if ("essay".equals(type)) return JsonHelper.toJson(answers);
+        return JsonHelper.toJson(answers.stream().map(a -> a.strip().toUpperCase(Locale.ROOT))
+                .distinct().sorted().toList());
     }
 
     static String stemSummary(String stem) {
@@ -49,9 +39,6 @@ final class QuestionContentFingerprint {
         if (value == null) {
             return "";
         }
-        return value.replace('\u3000', ' ')
-                .replaceAll("\\s+", " ")
-                .trim()
-                .toLowerCase(Locale.ROOT);
+        return value.replace("\r\n", "\n").replace('\r', '\n').strip();
     }
 }

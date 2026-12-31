@@ -2,7 +2,7 @@
   <view class="card" wx:if="{{loading}}">加载中…</view>
   <view class="card" wx:if="{{error}}">
     <view class="error">{{error}}</view>
-    <navigator url="/pages/mock/mock">返回模拟</navigator>
+    <button bindtap="onReload">重新加载</button>
   </view>
 
   <view class="card" wx:if="{{currentItem && !submitted && !loading}}">
@@ -13,7 +13,11 @@
     <view class="stem">{{currentItem.stem}}</view>
     <view class="score-hint">本题 {{currentItem.score}} 分</view>
 
+    <view>{{saveStatus}}</view>
+    <button wx:if="{{saveStatus === '保存失败'}}" bindtap="onRetry">重试保存</button>
+    <button wx:if="{{saveStatus === '版本冲突'}}" bindtap="onReload">重新加载已确认答案</button>
     <textarea
+      disabled="{{submitting || !remainingSeconds}}"
       wx:if="{{isEssay}}"
       class="essay-input"
       value="{{essayText}}"
@@ -41,7 +45,7 @@
       <button size="mini" disabled="{{currentIndex >= paper.items.length - 1}}" bindtap="onNext">下一题</button>
     </view>
 
-    <button class="btn-primary submit-btn" loading="{{submitting}}" bindtap="onSubmitExam">交卷</button>
-    <button class="btn-danger" loading="{{submitting}}" bindtap="onAbandon">放弃模拟</button>
+    <button class="btn-primary submit-btn" loading="{{submitting}}" disabled="{{submitting || !remainingSeconds}}" bindtap="onSubmitExam">交卷</button>
+    <button class="btn-danger" loading="{{submitting}}" disabled="{{submitting || !remainingSeconds}}" bindtap="onAbandon">放弃模拟</button>
   </view>
 </view>

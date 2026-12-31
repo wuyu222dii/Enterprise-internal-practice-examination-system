@@ -16,7 +16,12 @@ import com.examsystem.modules.practice.repository.PracticeProgressRepository;
 import com.examsystem.modules.practice.repository.PracticeSessionItemRepository;
 import com.examsystem.modules.practice.repository.PracticeSessionRepository;
 import com.examsystem.modules.practice.repository.WrongBookEntryRepository;
+import com.examsystem.modules.organization.entity.Employee;
+import com.examsystem.modules.practice.repository.PracticeSessionItemRepository.Candidate;
 import com.examsystem.modules.question.QuestionService;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
+import jakarta.persistence.PersistenceContext;
 import com.examsystem.modules.question.entity.Question;
 import com.examsystem.modules.question.entity.QuestionBank;
 import com.examsystem.modules.question.entity.QuestionVersion;
@@ -31,7 +36,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Comparator;
+import java.util.Set;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -41,7 +46,8 @@ import java.util.stream.Collectors;
 @Service
 public class PracticeService {
 
-    private static final int WRONG_BOOK_LIMIT = 500;
+    @PersistenceContext
+    private EntityManager entityManager;
 
     private final PracticeSessionRepository sessionRepository;
     private final PracticeSessionItemRepository sessionItemRepository;
@@ -76,13 +82,29 @@ public class PracticeService {
         String employeeId = SecurityUtils.requirePrincipal().getEmployeeId();
         Map<String, PracticeProgress> progressByBank = progressRepository.findByEmployeeId(employeeId).stream()
                 .collect(Collectors.toMap(PracticeProgress::getQuestionBankId, progress -> progress, (a, b) -> a));
+        Set<String> pending = Set.copyOf(wrongBookRepository.pendingIds(employeeId));
+        Map<String, List<Candidate>> byBank = sessionItemRepository.candidates(null).stream()
+                .collect(Collectors.groupingBy(Candidate::getBankId));
         return questionBankRepository.findByPracticeEnabledTrueAndStatus("active").stream()
-                .map(bank -> bankToDto(bank, progressByBank.get(bank.getId())))
+                .map(bank -> bankToDto(bank, progressByBank.get(bank.getId()), byBank.getOrDefault(bank.getId(), List.of()), pending))
                 .toList();
     }
 
     public List<Map<String, Object>> listTaxonomy(String bankId) {
-        return questionService.listPracticeTaxonomy(bankId);
+        List<Map<String, Object>> categories = questionService.listPracticeTaxonomy(bankId);
+        List<Candidate> pool = sessionItemRepository.candidates(bankId);
+        Map<String, Long> counts = pool.stream().collect(Collectors.groupingBy(Candidate::getCategoryId, Collectors.counting()));
+        Map<String, Long> points = pool.stream().filter(c -> c.getKnowledgePointId() != null)
+                .collect(Collectors.groupingBy(Candidate::getKnowledgePointId, Collectors.counting()));
+        for (Map<String, Object> category : categories) {
+            category.put("availableCount", counts.getOrDefault(category.get("id"), 0L));
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> knowledgePoints = (List<Map<String, Object>>) category.get("knowledgePoints");
+            for (Map<String, Object> point : knowledgePoints) {
+                point.put("availableCount", points.getOrDefault(point.get("id"), 0L));
+            }
+        }
+        return categories;
     }
 
     public Map<String, Object> getActiveSession() {
@@ -95,6 +117,7 @@ public class PracticeService {
     @Transactional
     public Map<String, Object> createSession(CreatePracticeSessionRequest request) {
         String employeeId = SecurityUtils.requirePrincipal().getEmployeeId();
+        entityManager.find(Employee.class, employeeId, LockModeType.PESSIMISTIC_WRITE);
         sessionRepository.findByEmployeeIdAndStatus(employeeId, "in_progress").ifPresent(s -> {
             throw BusinessException.of(ErrorCode.PRA_SESSION_ALREADY_ACTIVE, "已有进行中的练习", 409);
         });
@@ -104,20 +127,7 @@ public class PracticeService {
             throw BusinessException.of(ErrorCode.QST_BANK_DISABLED, "题库未开放练习", 422);
         }
 
-        int count = request.questionCount() != null ? request.questionCount() : 10;
-        List<QuestionVersion> versions = new ArrayList<>(selectQuestions(request, employeeId));
-        if (versions.isEmpty()) {
-            throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "暂无可用题目", 422);
-        }
-        if ("sequential".equals(request.mode())) {
-            versions.sort(Comparator.comparing(QuestionVersion::getQuestionId).thenComparing(QuestionVersion::getId));
-            boolean restart = Boolean.TRUE.equals(request.restartRound());
-            versions = applySequentialCursor(employeeId, request.questionBankId(), versions, restart, count);
-        } else {
-            Collections.shuffle(versions);
-            versions = versions.subList(0, Math.min(count, versions.size()));
-        }
-        List<QuestionVersion> selected = versions;
+        List<Candidate> selected = selectQuestions(request, employeeId);
 
         PracticeSession session = new PracticeSession();
         session.setId(IdGenerator.newId("prs"));
@@ -129,12 +139,12 @@ public class PracticeService {
 
         List<PracticeSessionItem> items = new ArrayList<>(selected.size());
         int order = 1;
-        for (QuestionVersion version : selected) {
+        for (Candidate version : selected) {
             PracticeSessionItem item = new PracticeSessionItem();
             item.setId(IdGenerator.newId("psi"));
             item.setPracticeSessionId(session.getId());
             item.setItemOrder(order++);
-            item.setQuestionVersionId(version.getId());
+            item.setQuestionVersionId(version.getVersionId());
             items.add(item);
         }
         sessionItemRepository.saveAll(items);
@@ -143,90 +153,94 @@ public class PracticeService {
 
     public Map<String, Object> getSession(String id) {
         PracticeSession session = getSessionEntity(id);
-        SecurityUtils.requireOwnerOrAdmin(session.getEmployeeId());
+        SecurityUtils.requireOwner(session.getEmployeeId());
         return sessionToDto(session);
     }
 
     public Map<String, Object> getReview(String id) {
         PracticeSession session = getSessionEntity(id);
-        SecurityUtils.requireOwnerOrAdmin(session.getEmployeeId());
-        if (!"finished".equals(session.getStatus())) {
-            throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "练习尚未完成，无法复盘", 422);
+        SecurityUtils.requireOwner(session.getEmployeeId());
+        if ("in_progress".equals(session.getStatus())) {
+            throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "练习尚未结束，无法复盘", 422);
         }
-        Map<String, Object> dto = sessionToDto(session);
-        dto.put("items", buildReviewItems(session.getId()));
-        return dto;
+        return sessionToDto(session);
     }
 
     @Transactional
     public Map<String, Object> submitAnswer(String sessionId, String questionVersionId, List<String> answer) {
-        PracticeSession session = getSessionEntity(sessionId);
-        SecurityUtils.requireOwnerOrAdmin(session.getEmployeeId());
-        if (!"in_progress".equals(session.getStatus())) {
-            throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "练习已结束", 422);
+        PracticeSession session = lockOwnedSession(sessionId);
+        PracticeAnswer previous = answerRepository
+                .findByPracticeSessionIdAndQuestionVersionId(sessionId, questionVersionId).orElse(null);
+        if (previous != null) {
+            if (!answer.equals(JsonHelper.toStringList(previous.getAnswerJson()))) {
+                throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "本题已提交，不能修改", 409);
+            }
+            return feedback(questionService.requireVersion(questionVersionId), previous.isCorrect());
         }
-
+        if (!"in_progress".equals(session.getStatus()) || !sessionItemRepository
+                .existsByPracticeSessionIdAndItemOrderAndQuestionVersionId(sessionId, session.getCurrentIndex() + 1, questionVersionId)) {
+            throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "请提交当前练习的下一道未答题", 422);
+        }
         QuestionVersion version = questionService.requireVersion(questionVersionId);
         boolean correct = scoringService.isCorrect(version.getType(), version.getStandardAnswer(), answer);
-
-        PracticeAnswer practiceAnswer = answerRepository
-                .findByPracticeSessionIdAndQuestionVersionId(sessionId, questionVersionId)
-                .orElseGet(() -> {
-                    PracticeAnswer pa = new PracticeAnswer();
-                    pa.setId(IdGenerator.newId("pa"));
-                    pa.setPracticeSessionId(sessionId);
-                    pa.setQuestionVersionId(questionVersionId);
-                    return pa;
-                });
-        practiceAnswer.setAnswerJson(JsonHelper.toJson(answer));
-        practiceAnswer.setCorrect(correct);
-        answerRepository.save(practiceAnswer);
-
-        if (!correct) {
-            upsertWrongBook(session.getEmployeeId(), questionVersionId);
-        } else {
-            wrongBookRepository.findByEmployeeIdAndQuestionVersionId(session.getEmployeeId(), questionVersionId)
-                    .ifPresent(wrongBookRepository::delete);
+        PracticeAnswer submitted = new PracticeAnswer();
+        submitted.setId(IdGenerator.newId("pa"));
+        submitted.setPracticeSessionId(sessionId);
+        submitted.setQuestionVersionId(questionVersionId);
+        submitted.setAnswerJson(JsonHelper.toJson(answer));
+        submitted.setCorrect(correct);
+        answerRepository.save(submitted);
+        updateWrongBook(session.getEmployeeId(), version, correct);
+        if ("sequential".equals(session.getMode())) {
+            updateSequentialProgress(session, version.getQuestionId());
         }
+        session.setCurrentIndex(session.getCurrentIndex() + 1);
+        if (session.getCurrentIndex() == session.getQuestionCount()) {
+            session.setStatus("finished");
+            session.setFinishedAt(Instant.now());
+        }
+        return feedback(version, correct);
+    }
 
+    private Map<String, Object> feedback(QuestionVersion version, boolean correct) {
         Map<String, Object> result = new HashMap<>();
         result.put("isCorrect", correct);
         result.put("standardAnswer", JsonHelper.toStringList(version.getStandardAnswer()));
         result.put("explanation", version.getExplanation());
+        result.put("wrongBookStatus", correct ? "cleared" : "pending");
         return result;
+    }
+
+    private PracticeSession lockOwnedSession(String id) {
+        PracticeSession session = sessionRepository.findLockedById(id)
+                .orElseThrow(() -> BusinessException.of(ErrorCode.NOT_FOUND, "练习会话不存在", 404));
+        if (!session.getEmployeeId().equals(SecurityUtils.getCurrentEmployeeId())) {
+            throw BusinessException.of(ErrorCode.SEC_FORBIDDEN, "仅可操作本人练习", 403);
+        }
+        return session;
     }
 
     @Transactional
     public void finishSession(String sessionId) {
-        PracticeSession session = getSessionEntity(sessionId);
-        SecurityUtils.requireOwnerOrAdmin(session.getEmployeeId());
-        if (!"in_progress".equals(session.getStatus())) {
-            throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "练习已结束", 422);
-        }
-        session.setStatus("finished");
-        session.setFinishedAt(Instant.now());
-        sessionRepository.save(session);
-        if ("sequential".equals(session.getMode())) {
-            updateSequentialProgress(session);
+        PracticeSession session = lockOwnedSession(sessionId);
+        if (!"finished".equals(session.getStatus())) {
+            throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "未答完请使用主动结束", 422);
         }
     }
 
     @Transactional
     public void abandonSession(String sessionId) {
-        PracticeSession session = getSessionEntity(sessionId);
-        SecurityUtils.requireOwnerOrAdmin(session.getEmployeeId());
+        PracticeSession session = lockOwnedSession(sessionId);
         if (!"in_progress".equals(session.getStatus())) {
             throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "练习已结束", 422);
         }
         session.setStatus("abandoned");
         session.setFinishedAt(Instant.now());
-        sessionRepository.save(session);
     }
 
-    public PageDto<Map<String, Object>> listWrongBook(int page, int pageSize) {
-        String employeeId = SecurityUtils.requirePrincipal().getEmployeeId();
-        Page<WrongBookEntry> result = wrongBookRepository
-                .findByEmployeeIdOrderByUpdatedAtDesc(employeeId, PageRequest.of(page - 1, pageSize));
+    public PageDto<Map<String, Object>> listWrongBook(String bankId, boolean history, int page, int pageSize) {
+        String employeeId = SecurityUtils.getCurrentEmployeeId();
+        Page<WrongBookEntry> result = wrongBookRepository.list(employeeId, bankId, history, PageRequest.of(page - 1, pageSize));
         return new PageDto<>(result.getContent().stream().map(this::wrongBookToDto).toList(),
                 result.getTotalElements(), page, pageSize);
     }
@@ -235,47 +249,51 @@ public class PracticeService {
         String employeeId = SecurityUtils.requirePrincipal().getEmployeeId();
         Page<PracticeSession> result = sessionRepository
                 .findByEmployeeIdOrderByCreatedAtDesc(employeeId, PageRequest.of(page - 1, pageSize));
-        return new PageDto<>(result.getContent().stream().map(this::sessionToDto).toList(),
+        return new PageDto<>(result.getContent().stream().map(this::sessionSummary).toList(),
                 result.getTotalElements(), page, pageSize);
     }
 
-    private List<QuestionVersion> selectQuestions(CreatePracticeSessionRequest request, String employeeId) {
-        if ("wrongBook".equals(request.mode())) {
-            return selectFromWrongBook(request.questionBankId(), employeeId);
-        }
-
-        String categoryId = request.scope() != null ? request.scope().categoryId() : null;
-        String knowledgePointId = request.scope() != null ? request.scope().knowledgePointId() : null;
-        // A knowledge point already implies its category, so the narrower filter wins.
-        if (knowledgePointId != null && !knowledgePointId.isBlank()) {
-            categoryId = null;
-        }
-        return questionService.findActiveVersionsByScope(request.questionBankId(), categoryId, knowledgePointId);
-    }
-
-    private List<QuestionVersion> selectFromWrongBook(String bankId, String employeeId) {
-        List<String> versionIds = wrongBookRepository.findByEmployeeIdOrderByUpdatedAtDesc(
-                        employeeId, PageRequest.of(0, WRONG_BOOK_LIMIT)).getContent().stream()
-                .map(WrongBookEntry::getQuestionVersionId)
-                .toList();
-        if (versionIds.isEmpty()) {
-            return List.of();
-        }
-
-        Map<String, QuestionVersion> versions = questionService.requireVersions(new LinkedHashSet<>(versionIds));
-        Map<String, Question> questions = questionService.findQuestionsByIds(versions.values().stream()
-                .map(QuestionVersion::getQuestionId)
-                .collect(Collectors.toCollection(LinkedHashSet::new)));
-
-        List<QuestionVersion> selected = new ArrayList<>();
-        for (String versionId : versionIds) {
-            QuestionVersion version = versions.get(versionId);
-            Question question = questions.get(version.getQuestionId());
-            if (question != null && bankId.equals(question.getQuestionBankId())) {
-                selected.add(version);
+    private List<Candidate> selectQuestions(CreatePracticeSessionRequest request, String employeeId) {
+        List<Candidate> pool = new ArrayList<>(sessionItemRepository.candidates(request.questionBankId()));
+        switch (request.mode()) {
+            case "sequential" -> {
+                if (pool.isEmpty()) throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "当前可用 0 题", 422);
+                PracticeProgress progress = progressRepository.findByEmployeeIdAndQuestionBankId(employeeId, request.questionBankId())
+                        .orElse(null);
+                if (progress == null || progress.getLastQuestionId() == null) return pool;
+                if (Boolean.TRUE.equals(request.restartRound())) {
+                    progress.setLastQuestionId(null);
+                    return pool;
+                }
+                // The cursor belongs to the logical question even when that question has since been disabled.
+                Question cursor = questionService.requireQuestion(progress.getLastQuestionId());
+                pool.removeIf(c -> !afterCursor(c, cursor));
+                if (pool.isEmpty()) throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "本轮已完成，请确认重新开始", 422);
+                return pool;
             }
+            case "wrongBook" -> {
+                Set<String> pending = Set.copyOf(wrongBookRepository.pendingIds(employeeId));
+                pool.removeIf(c -> !pending.contains(c.getQuestionId()));
+            }
+            case "targeted" -> {
+                String category = request.scope() == null ? null : request.scope().categoryId();
+                String point = request.scope() == null ? null : request.scope().knowledgePointId();
+                if ((category == null || category.isBlank()) && (point == null || point.isBlank())) {
+                    throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "请选择分类或知识点", 422);
+                }
+                if (category != null && !category.isBlank()) pool.removeIf(c -> !category.equals(c.getCategoryId()));
+                if (point != null && !point.isBlank()) pool.removeIf(c -> !point.equals(c.getKnowledgePointId()));
+            }
+            case "random" -> { }
+            default -> throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "未知练习模式", 422);
         }
-        return selected;
+        int count = request.questionCount() == null ? 0 : request.questionCount();
+        boolean allWrong = "wrongBook".equals(request.mode()) && count == pool.size() && count > 0 && count <= 50;
+        if ((!allWrong && !List.of(10, 20, 50).contains(count)) || count > pool.size()) {
+            throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "题量不符合要求，当前可用 " + pool.size() + " 题", 422);
+        }
+        Collections.shuffle(pool);
+        return pool.subList(0, count);
     }
 
     private PracticeSession getSessionEntity(String id) {
@@ -283,51 +301,26 @@ public class PracticeService {
                 .orElseThrow(() -> BusinessException.of(ErrorCode.NOT_FOUND, "练习会话不存在", 404));
     }
 
-    private Map<String, Object> bankToDto(QuestionBank bank, PracticeProgress progress) {
+    private Map<String, Object> bankToDto(QuestionBank bank, PracticeProgress progress, List<Candidate> pool, Set<String> pending) {
         Map<String, Object> dto = new HashMap<>();
         dto.put("id", bank.getId());
         dto.put("name", bank.getName());
-        dto.put("sequentialLastQuestionId", progress != null ? progress.getLastQuestionId() : null);
-        dto.put("sequentialRestartAvailable", progress != null && progress.getLastQuestionId() != null);
+        dto.put("availableCount", pool.size());
+        dto.put("wrongBookCount", pool.stream().filter(c -> pending.contains(c.getQuestionId())).count());
+        String last = progress == null ? null : progress.getLastQuestionId();
+        dto.put("sequentialLastQuestionId", last);
+        dto.put("sequentialRestartAvailable", last != null);
+        dto.put("roundCompleted", last != null && !pool.isEmpty()
+                && !afterCursor(pool.get(pool.size() - 1), questionService.requireQuestion(last)));
         return dto;
     }
 
-    private List<QuestionVersion> applySequentialCursor(
-            String employeeId,
-            String bankId,
-            List<QuestionVersion> ordered,
-            boolean restart,
-            int count
-    ) {
-        PracticeProgress progress = progressRepository.findByEmployeeIdAndQuestionBankId(employeeId, bankId)
-                .orElse(null);
-        if (restart && progress != null) {
-            progress.setLastQuestionId(null);
-            progressRepository.save(progress);
-        }
-        String cursor = restart || progress == null ? null : progress.getLastQuestionId();
-        int start = 0;
-        if (cursor != null) {
-            for (int i = 0; i < ordered.size(); i++) {
-                if (cursor.equals(ordered.get(i).getQuestionId())) {
-                    start = i + 1;
-                    break;
-                }
-            }
-        }
-        List<QuestionVersion> remaining = start >= ordered.size()
-                ? ordered
-                : ordered.subList(start, ordered.size());
-        return new ArrayList<>(remaining.subList(0, Math.min(count, remaining.size())));
+    private boolean afterCursor(Candidate question, Question cursor) {
+        int order = question.getCreatedAt().compareTo(cursor.getCreatedAt());
+        return order > 0 || (order == 0 && question.getQuestionId().compareTo(cursor.getId()) > 0);
     }
 
-    private void updateSequentialProgress(PracticeSession session) {
-        List<PracticeSessionItem> items = sessionItemRepository
-                .findByPracticeSessionIdOrderByItemOrderAsc(session.getId());
-        if (items.isEmpty()) {
-            return;
-        }
-        QuestionVersion last = questionService.requireVersion(items.get(items.size() - 1).getQuestionVersionId());
+    private void updateSequentialProgress(PracticeSession session, String questionId) {
         PracticeProgress progress = progressRepository
                 .findByEmployeeIdAndQuestionBankId(session.getEmployeeId(), session.getQuestionBankId())
                 .orElseGet(() -> {
@@ -337,24 +330,34 @@ public class PracticeService {
                     created.setQuestionBankId(session.getQuestionBankId());
                     return created;
                 });
-        progress.setLastQuestionId(last.getQuestionId());
+        progress.setLastQuestionId(questionId);
         progressRepository.save(progress);
     }
 
-    private void upsertWrongBook(String employeeId, String questionVersionId) {
-        WrongBookEntry entry = wrongBookRepository.findByEmployeeIdAndQuestionVersionId(employeeId, questionVersionId)
-                .orElseGet(() -> {
-                    WrongBookEntry e = new WrongBookEntry();
-                    e.setId(IdGenerator.newId("wb"));
-                    e.setEmployeeId(employeeId);
-                    e.setQuestionVersionId(questionVersionId);
-                    return e;
-                });
-        entry.setStatus("pending");
+    private void updateWrongBook(String employeeId, QuestionVersion version, boolean correct) {
+        WrongBookEntry entry = wrongBookRepository.findByEmployeeIdAndQuestionId(employeeId, version.getQuestionId()).orElse(null);
+        if (correct) {
+            if (entry != null) entry.setStatus("cleared");
+            return;
+        }
+        if (entry == null) {
+            entry = new WrongBookEntry();
+            entry.setId(IdGenerator.newId("wb"));
+            entry.setEmployeeId(employeeId);
+            entry.setQuestionId(version.getQuestionId());
+        }
+        entry.setQuestionVersionId(version.getId());
+        entry.recordMistake(Instant.now());
         wrongBookRepository.save(entry);
     }
 
     private Map<String, Object> sessionToDto(PracticeSession session) {
+        Map<String, Object> dto = sessionSummary(session);
+        dto.put("items", buildSessionItems(session.getId()));
+        return dto;
+    }
+
+    private Map<String, Object> sessionSummary(PracticeSession session) {
         Map<String, Object> dto = new HashMap<>();
         dto.put("id", session.getId());
         dto.put("questionBankId", session.getQuestionBankId());
@@ -364,30 +367,10 @@ public class PracticeService {
         dto.put("currentIndex", session.getCurrentIndex());
         dto.put("createdAt", session.getCreatedAt());
         dto.put("finishedAt", session.getFinishedAt());
-        dto.put("items", buildSessionItems(session.getId()));
         return dto;
     }
 
     private List<Map<String, Object>> buildSessionItems(String sessionId) {
-        List<PracticeSessionItem> items = sessionItemRepository.findByPracticeSessionIdOrderByItemOrderAsc(sessionId);
-        Map<String, QuestionVersion> versions = questionService.requireVersions(items.stream()
-                .map(PracticeSessionItem::getQuestionVersionId)
-                .collect(Collectors.toCollection(LinkedHashSet::new)));
-        return items.stream()
-                .map(item -> {
-                    QuestionVersion version = versions.get(item.getQuestionVersionId());
-                    Map<String, Object> itemDto = new HashMap<>();
-                    itemDto.put("itemId", item.getId());
-                    itemDto.put("order", item.getItemOrder());
-                    itemDto.put("questionVersionId", item.getQuestionVersionId());
-                    itemDto.put("type", version.getType());
-                    itemDto.put("stem", version.getStem());
-                    itemDto.put("options", JsonHelper.toMapList(version.getOptionsJson()));
-                    return itemDto;
-                }).toList();
-    }
-
-    private List<Map<String, Object>> buildReviewItems(String sessionId) {
         List<PracticeSessionItem> items = sessionItemRepository.findByPracticeSessionIdOrderByItemOrderAsc(sessionId);
         Map<String, QuestionVersion> versions = questionService.requireVersions(items.stream()
                 .map(PracticeSessionItem::getQuestionVersionId)
@@ -407,10 +390,12 @@ public class PracticeService {
                     itemDto.put("type", version.getType());
                     itemDto.put("stem", version.getStem());
                     itemDto.put("options", JsonHelper.toMapList(version.getOptionsJson()));
-                    itemDto.put("userAnswer", answer == null ? List.of() : JsonHelper.toStringList(answer.getAnswerJson()));
-                    itemDto.put("standardAnswer", JsonHelper.toStringList(version.getStandardAnswer()));
-                    itemDto.put("explanation", version.getExplanation());
-                    itemDto.put("isCorrect", answer != null && answer.isCorrect());
+                    itemDto.put("categoryName", version.getCategoryNameSnapshot());
+                    itemDto.put("knowledgePointName", version.getKnowledgePointNameSnapshot());
+                    if (answer != null) {
+                        itemDto.put("userAnswer", JsonHelper.toStringList(answer.getAnswerJson()));
+                        itemDto.putAll(feedback(version, answer.isCorrect()));
+                    }
                     return itemDto;
                 }).toList();
     }
@@ -421,16 +406,15 @@ public class PracticeService {
         dto.put("questionVersionId", entry.getQuestionVersionId());
         dto.put("status", entry.getStatus());
         dto.put("updatedAt", entry.getUpdatedAt());
-        try {
-            QuestionVersion version = questionService.requireVersion(entry.getQuestionVersionId());
-            Question question = questionService.requireQuestion(version.getQuestionId());
-            dto.put("stem", version.getStem());
-            dto.put("type", version.getType());
-            dto.put("questionBankId", question.getQuestionBankId());
-        } catch (RuntimeException ignored) {
-            dto.put("stem", "");
-            dto.put("type", "");
-        }
+        dto.put("questionId", entry.getQuestionId());
+        dto.put("wrongCount", entry.getWrongCount());
+        dto.put("lastWrongAt", entry.getLastWrongAt());
+        QuestionVersion version = questionService.requireVersion(entry.getQuestionVersionId());
+        Question question = questionService.requireQuestion(entry.getQuestionId());
+        dto.put("stem", version.getStem());
+        dto.put("type", version.getType());
+        dto.put("questionBankId", question.getQuestionBankId());
+        dto.put("disabled", !"active".equals(question.getStatus()));
         return dto;
     }
 }

@@ -16,6 +16,8 @@ interface QuestionVersionDto {
   id: string
   questionId?: string
   versionNo?: number
+  categoryName?: string | null
+  knowledgePointName?: string | null
   type: string
   stem: string
   difficulty: string
@@ -119,7 +121,7 @@ export default function QuestionsPage() {
 
   const isEssay = type === 'essay'
   const isMultiple = type === 'multipleChoice'
-  categoryIdRef.current = categoryId
+  useEffect(() => { categoryIdRef.current = categoryId }, [categoryId])
 
   const loadKnowledgePoints = useCallback(async (selectedCategoryId: string) => {
     if (!selectedCategoryId) {
@@ -214,6 +216,22 @@ export default function QuestionsPage() {
     }
   }
 
+  async function renameNode(kind: 'categories' | 'knowledge-points') {
+    const isCategory = kind === 'categories'
+    const current = isCategory ? categories.find(c => c.id === categoryId) : knowledgePoints.find(k => k.id === knowledgePointId)
+    if (!current) return
+    const name = window.prompt(`输入新的${isCategory ? '分类' : '知识点'}名称。已保存的题目版本仍保留原名称。`, current.name)?.trim()
+    if (!name || name === current.name) return
+    setError('')
+    try {
+      await apiFetch(`/${kind}/${current.id}`, { method: 'PATCH', body: JSON.stringify({ name }) })
+      if (isCategory) setCategories(all => all.map(c => c.id === current.id ? { ...c, name } : c))
+      else setKnowledgePoints(all => all.map(k => k.id === current.id ? { ...k, name } : k))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '改名失败')
+    }
+  }
+
   async function handleCreateCategory(e: FormEvent) {
     e.preventDefault()
     if (!bankId || !newCategoryName.trim()) return
@@ -277,7 +295,7 @@ export default function QuestionsPage() {
       if (reviseQuestionId) {
         await apiFetch(`/questions/${reviseQuestionId}/versions`, {
           method: 'POST',
-          body: JSON.stringify(versionPayload()),
+          body: JSON.stringify({ ...versionPayload(), categoryId, knowledgePointId }),
         })
         setReviseQuestionId('')
       } else {
@@ -465,6 +483,7 @@ export default function QuestionsPage() {
                 ))}
               </select>
             </label>
+            <button type="button" className="btn-text" onClick={() => void renameNode('categories')}>分类改名</button>
             <label>
               新知识点
               <input
@@ -487,6 +506,7 @@ export default function QuestionsPage() {
           <p>暂无分类，请先在上方创建分类。</p>
         ) : (
           <form className="stack-form" onSubmit={handleCreate}>
+            <p className="field-hint">题干、选项和解析仅支持纯文本与换行。修订分类或知识点会创建新版本，历史名称保持不变。</p>
             <div className="form-row">
               <label>
                 分类
@@ -515,6 +535,9 @@ export default function QuestionsPage() {
                   ))}
                 </select>
               </label>
+              {knowledgePointId && (
+                <button type="button" className="btn-text" onClick={() => void renameNode('knowledge-points')}>知识点改名</button>
+              )}
               <label>
                 题型
                 <select value={type} onChange={(e) => handleTypeChange(e.target.value)}>
@@ -571,7 +594,8 @@ export default function QuestionsPage() {
                       maxLength={2}
                       aria-label="选项键"
                     />
-                    <input
+                    <textarea
+                      rows={2}
                       className="option-text-input"
                       value={row.text}
                       onChange={(e) => updateOption(index, 'text', e.target.value)}
@@ -707,6 +731,8 @@ export default function QuestionsPage() {
               <thead>
                 <tr>
                   <th>版本</th>
+                  <th>当时分类</th>
+                  <th>当时知识点</th>
                   <th>题型</th>
                   <th>题干</th>
                   <th>创建时间</th>
@@ -716,6 +742,8 @@ export default function QuestionsPage() {
                 {historyVersions.map((item) => (
                   <tr key={item.id}>
                     <td>v{item.versionNo ?? '—'}</td>
+                    <td>{item.categoryName ?? '未留存'}</td>
+                    <td>{item.knowledgePointName ?? '—'}</td>
                     <td>{TYPE_LABELS[item.type] ?? item.type}</td>
                     <td className="stem-cell">{item.stem}</td>
                     <td>{formatEnterpriseTime(item.createdAt)}</td>

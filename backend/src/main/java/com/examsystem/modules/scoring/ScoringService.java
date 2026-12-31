@@ -21,7 +21,7 @@ public class ScoringService {
             case "singleChoice", "trueFalse" -> normalizedUser.size() == 1
                     && standard.size() == 1
                     && standard.get(0).equals(normalizedUser.get(0));
-            case "multipleChoice" -> sortedListsEqual(standard, normalizedUser);
+            case "multipleChoice" -> !normalizedUser.isEmpty() && new java.util.HashSet<>(standard).equals(new java.util.HashSet<>(normalizedUser));
             case "essay" -> normalizedUser.size() == 1
                     && standard.size() == 1
                     && normalizeEssay(standard.get(0)).equals(normalizeEssay(normalizedUser.get(0)));
@@ -30,15 +30,7 @@ public class ScoringService {
     }
 
     private static String normalizeEssay(String text) {
-        return text == null ? "" : text.trim().replaceAll("\\s+", " ");
-    }
-
-    private boolean sortedListsEqual(List<String> a, List<String> b) {
-        List<String> sortedA = new ArrayList<>(a);
-        List<String> sortedB = new ArrayList<>(b);
-        Collections.sort(sortedA);
-        Collections.sort(sortedB);
-        return sortedA.equals(sortedB);
+        return text == null ? "" : text.replaceAll("(?U)\\s+", " ").trim();
     }
 
     public List<String> normalizeAnswer(List<String> answer) {

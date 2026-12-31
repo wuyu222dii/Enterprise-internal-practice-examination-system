@@ -5,6 +5,8 @@ import com.examsystem.common.MetaFactory;
 import com.examsystem.common.PageDto;
 import com.examsystem.modules.practice.dto.CreatePracticeSessionRequest;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotEmpty;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -64,17 +66,13 @@ public class PracticeController {
         return ApiResponse.ok(practiceService.getReview(id), metaFactory.build());
     }
 
+    public record AnswerRequest(@NotBlank String questionVersionId, @NotEmpty List<@NotBlank String> answer) {}
+
     @PostMapping("/sessions/{id}/answers")
     public ApiResponse<Map<String, Object>> submitAnswer(
-            @PathVariable String id,
-            @RequestBody Map<String, Object> body
+            @PathVariable String id, @Valid @RequestBody AnswerRequest body
     ) {
-        @SuppressWarnings("unchecked")
-        List<String> answer = (List<String>) body.get("answer");
-        return ApiResponse.ok(
-                practiceService.submitAnswer(id, String.valueOf(body.get("questionVersionId")), answer),
-                metaFactory.build()
-        );
+        return ApiResponse.ok(practiceService.submitAnswer(id, body.questionVersionId(), body.answer()), metaFactory.build());
     }
 
     @PostMapping("/sessions/{id}/finish")
@@ -91,10 +89,12 @@ public class PracticeController {
 
     @GetMapping("/wrong-book")
     public ApiResponse<PageDto<Map<String, Object>>> listWrongBook(
+            @RequestParam(required = false) String questionBankId,
+            @RequestParam(defaultValue = "false") boolean history,
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "20") int pageSize
     ) {
-        return ApiResponse.ok(practiceService.listWrongBook(page, pageSize), metaFactory.build());
+        return ApiResponse.ok(practiceService.listWrongBook(questionBankId, history, page, pageSize), metaFactory.build());
     }
 
     @GetMapping("/records")
