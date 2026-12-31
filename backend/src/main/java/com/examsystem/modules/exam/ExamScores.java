@@ -187,40 +187,28 @@ public class ExamScores {
         boolean ended = "ended".equals(lifecycle);
         boolean cancelled = "cancelled".equals(lifecycle);
         boolean official = !cancelled && !exam.isResultLocked();
-        Page<Row> rows;
-        int index = 0;
-        do {
-            rows = page(exam, PageRequest.of(index++, 100));
-            for (Row row : rows) {
-                Employee employee = row.employee();
-                assigned++;
-                if (employee.totalAttempts() == 0) {
-                    continue;
-                }
-                joined++;
-                count += employee.totalAttempts();
-                if (employee.activeAttempt() != null) {
-                    inProgress++;
-                } else if (employee.officialResult() != null) {
-                    completed++;
-                }
-                // An employee retaking the exam can already have a valid result.
-                if (official && employee.officialResult() != null) {
-                    valid++;
-                    BigDecimal score = employee.officialResult().getTotalScore();
-                    sum = sum.add(score);
-                    max = max == null ? score : max.max(score);
-                    min = min == null ? score : min.min(score);
-                    if (threshold != null) {
-                        if (employee.passed(threshold)) {
-                            passed++;
-                        } else {
-                            failed++;
-                        }
-                    }
-                }
+        for (var employee : assignments.summarize(exam.getId(), exam.getPublishedVersionId())) {
+            assigned++;
+            if (employee.getAttemptCount() == 0) continue;
+            joined++;
+            count += employee.getAttemptCount();
+            BigDecimal score = employee.getBestScore();
+            if (employee.getInProgress() > 0) {
+                inProgress++;
+            } else if (score != null) {
+                completed++;
             }
-        } while (rows.hasNext());
+            // An employee retaking the exam can already have a valid result.
+            if (!official || score == null) continue;
+            valid++;
+            sum = sum.add(score);
+            max = max == null ? score : max.max(score);
+            min = min == null ? score : min.min(score);
+            if (threshold != null) {
+                if (score.compareTo(threshold) >= 0) passed++;
+                else failed++;
+            }
+        }
 
         Map<String, Object> participation = Map.of(
                 "assignedCount", assigned, "joinedCount", joined,

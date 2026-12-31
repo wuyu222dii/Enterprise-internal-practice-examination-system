@@ -9,7 +9,7 @@ test('exam open save submit and result', async ({ page }) => {
   await page.getByRole('button', { name: '登录' }).click()
   await expect(page).toHaveURL(/tasks/, { timeout: 15_000 })
 
-  await page.locator('.task-card').filter({ hasText: 'EX-DEMO1' }).getByRole('link', { name: '查看详情' }).click()
+  await page.getByRole('listitem').filter({ hasText: 'EX-DEMO1' }).getByRole('link', { name: /查看详情|继续考试/ }).click()
   await expect(page).toHaveURL(/\/exams\//)
 
   const start = page.getByRole('button', { name: /开始考试|继续考试/ })
@@ -19,13 +19,13 @@ test('exam open save submit and result', async ({ page }) => {
   if (!resume) await page.getByRole('button', { name: '确认开卷', exact: true }).click()
   await expect(page).toHaveURL(/\/attempts\//, { timeout: 15_000 })
 
-  const questions = page.locator('.answer-card-btn')
+  const questions = page.getByRole('complementary', { name: '答题卡' }).getByRole('button')
   await expect(questions.first()).toBeVisible()
   const count = await questions.count()
   for (let i = 0; i < count; i++) {
     await questions.nth(i).click()
     await page.locator('.option-label').first().click()
-    await expect(page.getByText('已保存', { exact: true })).toBeVisible()
+    await expect(page.getByText('本题已保存')).toBeVisible()
   }
   await page.getByRole('button', { name: '交卷', exact: true }).click()
   await expect(page.getByRole('dialog')).toContainText(`已答 ${count} 题，未答 0 题`)

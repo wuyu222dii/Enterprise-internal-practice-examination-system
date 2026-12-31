@@ -1,10 +1,13 @@
-const { request, choices, endPractice } = require('../../utils/learning')
+const { request, choices, endPractice, mockProgress, practiceProgress } = require('../../utils/learning')
 const app = getApp()
 const MODE_TITLE = { sequential: '顺序练习', random: '随机练习', targeted: '专项练习' }
 
 Page({
+  taxonomyId: 0,
   data: {
     banks: [],
+    mode: 'sequential',
+    modes: Object.entries(MODE_TITLE).map(([value, label]) => ({ value, label })),
     activeSession: null,
     selectedBankId: '',
     selectedBankName: '',
@@ -17,30 +20,54 @@ Page({
     ...choices(0),
   },
 
-  onLoad(options) {
-    const mode = MODE_TITLE[options.mode] ? options.mode : 'targeted'
-    this.setData({ mode, modeTitle: MODE_TITLE[mode] })
-    wx.setNavigationBarTitle({ title: MODE_TITLE[mode] })
-  },
-
   async onShow() {
     if (!app.requireAccess()) return
-    this.setData({ loading: true, error: '' })
+    ++this.taxonomyId
+    const selectedMode = app.globalData.practiceMode
+    app.globalData.practiceMode = null
+    const load = this.loadingId = (this.loadingId || 0) + 1
+    this.setData({
+      mode: MODE_TITLE[selectedMode] ? selectedMode : this.data.mode,
+      loading: true, error: '', failed: false, activeSession: null, activeMock: null, mockFailed: false,
+    })
+    this.loadMock(load)
     try {
-      const [banks, activeSession] = await Promise.all([request('/practice/banks'), request('/practice/sessions/active')])
-      this.setData({ banks, activeSession: activeSession.id ? activeSession : null })
-      const selected = banks.find((bank) => bank.id === this.data.selectedBankId) || banks[0]
+      const session = practiceProgress(await request('/practice/sessions/active'))
+      if (load !== this.loadingId) return
+      if (session) return this.setData({ activeSession: session })
+      const banks = await request('/practice/banks')
+      if (load !== this.loadingId) return
+      this.setData({ banks })
+      const selected = banks.find(bank => bank.id === this.data.selectedBankId) || banks[0]
       if (selected) await this.selectBank(selected)
     } catch (err) {
-      this.setData({ error: err.message })
+      if (load === this.loadingId) this.setData({ error: err.message, failed: true })
     } finally {
-      this.setData({ loading: false })
+      if (load === this.loadingId) this.setData({ loading: false })
     }
   },
 
+  async loadMock(load) {
+    try {
+      const activeMock = mockProgress(await request('/mock/attempts/active'))
+      if (load === this.loadingId) this.setData({ activeMock })
+    } catch {
+      if (load === this.loadingId) this.setData({ mockFailed: true })
+    }
+  },
+
+  onMode(e) {
+    const mode = e.currentTarget.dataset.mode
+    if (mode === this.data.mode) return
+    this.setData({ mode })
+    this.selectBank(this.data.banks[this.data.bankIndex])
+  },
+
   async selectBank(bank) {
+    const lookup = ++this.taxonomyId
     const targeted = this.data.mode === 'targeted'
     this.setData({
+      bankIndex: this.data.banks.findIndex(item => item.id === bank.id),
       selectedBankId: bank.id,
       selectedBankName: bank.name,
       roundCompleted: !!bank.roundCompleted,
@@ -58,11 +85,11 @@ Page({
     if (targeted) {
       try {
         const categories = await request('/practice/banks/' + bank.id + '/taxonomy')
-        if (this.data.selectedBankId === bank.id) {
+        if (lookup === this.taxonomyId) {
           this.setData({ categories, categoryNames: ['请选择分类', ...categories.map((item) => item.name)] })
         }
       } catch (err) {
-        this.setData({ error: err.message })
+        if (lookup === this.taxonomyId) this.setData({ error: err.message })
       }
     }
   },
@@ -120,7 +147,9 @@ Page({
 
   async start(restartRound) {
     const { selectedBankId, questionCount, mode, selectedCategoryIndex, selectedKpIndex, categories, knowledgePoints } = this.data
-    if (!selectedBankId || this.data.starting || this.data.activeSession) return
+    if (!selectedBankId || this.data.starting || this.data.activeSession || this.data.loading || !this.data.availableCount) return
+    if (mode !== 'sequential' && !questionCount) return
+    if (mode === 'targeted' && !categories[selectedCategoryIndex - 1]) return
     const payload = { questionBankId: selectedBankId, mode }
     if (mode === 'sequential') payload.restartRound = restartRound
     else payload.questionCount = questionCount

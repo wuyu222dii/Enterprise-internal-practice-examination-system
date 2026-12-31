@@ -1,12 +1,11 @@
 function request(path, method = 'GET', data, key) {
   const app = getApp()
   return new Promise((resolve, reject) => {
-    wx.request({
+    app.request({
       url: app.globalData.apiBase + path,
       method,
       data,
       header: {
-        ...app.authHeader(),
         'Content-Type': 'application/json',
         ...(key ? { 'Idempotency-Key': key } : {}),
       },
@@ -29,6 +28,10 @@ function choices(availableCount, includeAll = false) {
   const counts = [10, 20, 50].filter((count) => count <= availableCount)
   const countLabels = counts.map((count) => count + ' 题')
   if (includeAll && availableCount > 0 && availableCount <= 50) {
+    if (counts.includes(availableCount)) {
+      counts.pop()
+      countLabels.pop()
+    }
     counts.unshift(availableCount)
     countLabels.unshift('全部 ' + availableCount + ' 题')
   }
@@ -52,4 +55,21 @@ function endPractice(id, done) {
   })
 }
 
-module.exports = { request, choices, endPractice }
+function practiceProgress(session) {
+  if (!session?.id) return null
+  const names = { sequential: '顺序练习', random: '随机练习', targeted: '专项练习', wrongBook: '错题练习' }
+  const { id, currentIndex, questionCount, mode } = session
+  return {
+    id, currentIndex, questionCount,
+    label: names[mode] || '练习',
+    percent: questionCount ? Math.round(currentIndex / questionCount * 100) : 0,
+  }
+}
+
+function mockProgress(attempt) {
+  if (!attempt?.id) return null
+  const { id, questionCount, durationMinutes } = attempt
+  return { id, questionCount, durationMinutes }
+}
+
+module.exports = { request, choices, endPractice, practiceProgress, mockProgress }

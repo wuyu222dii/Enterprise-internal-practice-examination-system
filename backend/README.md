@@ -1,62 +1,74 @@
 # Exam Backend
 
-Spring Boot 3 单体后端，实现 [docs/04-接口设计](../docs/04-接口设计/) 全部 MVP API。
+Spring Boot 3 单体后端为小程序、桌面正式考试和管理后台提供 [API](../docs/04-接口设计/)。运行环境采用 Java 17、PostgreSQL、Redis 及 Flyway。开发环境可用本地文件存储，部署环境可配置 MinIO。
 
-## 技术栈
+## 本地双入口启动
 
-- Java 17、Spring Boot 3.3.5、Spring Security、Spring Data JPA
-- PostgreSQL 15、Flyway、Redis 7
-
-## 本地启动
+以下命令在仓库根目录的同一终端中执行，适用于 Docker Desktop 和全新的隔离开发库。已配置加密的数据库和对象存储须使用原密钥。示例只生成本次本地代理认证用的独立随机值。
 
 ```bash
-# 1. 启动依赖
-docker compose up -d
-
-# 本地端口（若与本机已有服务冲突已改映射）：
-# PostgreSQL 5433 | Redis 6380 | MinIO API 19000 / Console 19001
-
-# 2. 运行后端
+export EXAM_GATEWAY_KEY="$(openssl rand -base64 32)"
+docker compose --profile gateway up -d
 cd backend
-SPRING_PROFILES_ACTIVE=local mvn spring-boot:run
+SPRING_PROFILES_ACTIVE=local EXAM_WECHAT_MOCK_OPENID=true \
+  mvn spring-boot:run '-Dspring-boot.run.arguments=--server.address=127.0.0.1 --server.port=8089 --server.forward-headers-strategy=native --server.tomcat.remoteip.internal-proxies=127[.]0[.]0[.]1'
 ```
 
-API 基址：`http://localhost:8088/api/v1`
+| 地址 | 用途 |
+| --- | --- |
+| `http://127.0.0.1:8087/api/v1` | 模拟外网小程序。只转发允许的方法和路径 |
+| `http://127.0.0.1:8088/api/v1` | 模拟企业内网。考试端和管理端各自登录 |
+| `127.0.0.1:8089` | 网关后端。配置代理密钥后拒绝无认证的直接请求 |
 
-## 种子账号
+两个入口由同一份 [Nginx 模板](../scripts/ops/exam-gateway.conf.template) 提供。Compose 的网关、数据库、Redis 和 MinIO 端口只映射到宿主机回环地址。密钥只提供给网关和后端。修改密钥后须同步重建网关并重启 API。Linux 宿主网络、端口调整、代理来源及 TLS 见[部署说明](../docs/07-部署运维/00-本地与生产部署.md)。
 
-| 工号 | 临时密码 | 档案手机 | 说明 |
-| --- | --- | --- | --- |
-| **ADMIN001** | **Admin@123** | `13800000001` | 全大写工号（非 `admin`）；首登须改密；具备管理员与异常处置授权 |
-| **EXAM001** | 与种子一致 | `13800000002` | 考试端 / 小程序演示员工 |
-
-手机号由 Flyway `V10` 仅在 `phone IS NULL` 时写入，不会覆盖管理端已维护的号码。绑定、解绑和短信找回必须与档案号一致。
-
-本地默认 `exam.sms.provider=mock`，验证码固定 **123456**，仅在显式 `local` 环境可用。日志不输出验证码。生产切真短信见 [docs/07-部署运维](../docs/07-部署运维/)。
-
-## 测试
+单独调试 API 时可只运行 `docker compose up -d`。在没有启用网关且未设置 `EXAM_GATEWAY_KEY` 的独立终端中执行以下命令。直连只允许纯 `local` 或 `test` 配置下的回环地址，无法验证真实入口隔离。
 
 ```bash
-mvn test
+cd backend
+SPRING_PROFILES_ACTIVE=local mvn spring-boot:run '-Dspring-boot.run.arguments=--server.address=127.0.0.1'
 ```
 
-## 模块分包
+## 本地账号与模拟身份
 
-| 包 | 职责 |
-| --- | --- |
-| `modules.auth` | 登录、会话、改密 |
-| `modules.organization` | 部门、员工 |
-| `modules.question` | 题库、题目版本 |
-| `modules.importjob` | Excel 导题 |
-| `modules.practice` | 日常练习 |
-| `modules.mock` | 模拟考试 |
-| `modules.exam` | 正式考试、开卷、作答、交卷 |
-| `modules.scoring` | 客观题评分 |
-| `modules.report` | 统计、导出、作废 |
-| `modules.outage` | 故障处置 |
-| `modules.audit` | 审计日志 |
+| 工号 | 初始密码 | 示例档案手机号 | 用途 |
+| --- | --- | --- | --- |
+| `ADMIN001` | `Admin@123` | `13800000001` | 管理员及故障处置人，首登须改密 |
+| `EXAM001` | `Admin@123` | `13800000002` | 考试端或小程序员工 |
 
-## 数据库
+- 各端登录传入 `adminWeb`、`examWeb` 或 `miniProgram`，同一工号的令牌不能跨端复用。旧版未区分用途的令牌升级后须重新登录。
+- 本地默认使用模拟短信，验证码为 `123456`。微信模拟默认关闭，上面的双入口示例显式启用。开发者工具联调时可在 [mini-program/config.js](../mini-program/config.js) 中临时填写 `localWechatCode`。同一字符串模拟同一微信，换绑时改用另一个值。真实微信登录和绑定必须分别向 `wx.login` 获取新码。
+- 小程序首次登录依次检查改密、绑定状态及当前微信身份。绑定和解绑的短信发送、验证都需要当前小程序令牌。详见[认证、会话与错误处理](../docs/04-接口设计/01-认证与会话.md)。
 
-迁移脚本：`src/main/resources/db/migration/`  
-设计文档：[docs/05-数据库设计](../docs/05-数据库设计/)
+## 正式环境初始化
+
+1. 在限制访问的环境中完成数据库迁移，核对受保护备份和密钥。向网关、API 和存储分别注入所需配置。代理、字段、文件和短信密钥必须独立，均使用 32 字节随机值的 Base64 编码。使用专用 Redis，避免带入开发会话。
+2. 对新库，在开放入口前通过受控初始化操作给 `ADMIN001` 设置独立的临时密码，数据库只保存 BCrypt 散列，保留 `must_change_password=true`。通过管理端完成改密并维护真实档案电话。停用无需保留访问权的演示账号。已有库须先核对管理员和处置人资格，保留已安全初始化的凭据与原始档案。
+3. 正式环境拒绝使用 `Admin@123`、`Admin@12345` 登录或设置新密码。Flyway V10 曾向空档案填入示例号码。系统仅屏蔽 `emp_admin` 与 `13800000001`、`emp_exam` 与 `13800000002` 各自匹配时的短信流程。更新档案请走管理端，确保加密字段与检索索引一致。
+4. 使用真实微信配置，设 `EXAM_WECHAT_MOCK_OPENID=false`，短信选择 `EXAM_SMS_PROVIDER=aliyun` 或 `tencent`。正式配置混入测试模式、使用模拟通道或代理密钥不合规时，后端拒绝启动。真实通道配置不完整时相应操作返回 503。
+5. 确认网络只允许可信网关访问 API，分别验证小程序入口和内网入口。仅在企业内网部署两套 Web 页面。发版与回退步骤、真实通道和跨节点检查见[部署与运维文档](../docs/07-部署运维/)。
+
+### 短信通道
+
+- [阿里云 SendSms](https://help.aliyun.com/zh/sms/developer-reference/api-dysmsapi-2017-05-25-sendsms) 要求成功 HTTP 响应且 `Code=OK`。
+- [腾讯云 SendSms](https://cloud.tencent.com/document/product/382/55981) 的地域参数 `EXAM_SMS_TENCENT_REGION` 默认为 `ap-guangzhou`。每次请求一个手机号，响应须无 `Response.Error` 且唯一状态项的 `Code=Ok`。
+- 可在上述任一适配器下配置 `EXAM_SMS_WEBHOOK_URL` 统一投递。接收端须使用 HTTPS，接收 `phone`、`purpose`、`code`，以 HTTP 2xx 及 JSON `{"success":true}` 确认受理。投递失败不回退到其他通道。
+
+通道受理后才签发验证码。真实到达情况需经授权的手机号及通道回执另行核实。禁止将号码原文、验证码、令牌或完整通道响应写入日志。
+
+## 针对性验证
+
+在 `backend/` 下按改动选择现有用例。以下命令使用 H2、内存会话和模拟回执，不会请求真实短信通道。
+
+```bash
+mvn -Dtest=AuthIntegrationTest,SecurityIntegrationTest,OrganizationIntegrationTest,PracticeMockIntegrationTest,SmsReceiptTest test
+```
+
+## 代码位置
+
+- `security/` 与 `modules/auth/` 负责入口、会话、改密、微信和短信。
+- `modules/organization/`、`modules/question/`、`modules/importjob/` 负责人员、题库和导入。
+- `modules/practice/`、`modules/mock/`、`modules/exam/`、`modules/scoring/` 与 `modules/report/` 负责学习、考试、评分和报表。
+- `modules/outage/`、`modules/audit/` 和 `modules/retention/` 负责故障、审计和保留策略。
+
+以上 Java 包均位于 `src/main/java/com/examsystem/`。[迁移脚本](./src/main/resources/db/migration/)和[数据库设计](../docs/05-数据库设计/)分别记录实际升级步骤与表结构。

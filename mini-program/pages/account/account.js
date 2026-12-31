@@ -1,9 +1,10 @@
 const app = getApp()
+const { startCooldown } = require('../../utils/smsCooldown')
 const { validatePasswordPolicy, PASSWORD_POLICY_HINT } = require('../../utils/passwordPolicy')
 
 Page({
   data: {
-    view: 'menu',
+    view: 'menu', wait: 0,
     panelTitle: '',
     avatarInitial: '员',
     displayName: '',
@@ -12,6 +13,7 @@ Page({
     phoneMasked: '',
     forceChange: false,
     forceBind: false,
+    forceUnbind: false,
     currentPassword: '',
     newPassword: '',
     confirmPassword: '',
@@ -30,32 +32,34 @@ Page({
     success: '',
   },
 
-  onLoad(options) {
-    const forceChange = options.forceChange === '1'
-    const forceBind = options.forceBind === '1'
+  onUnload() { clearInterval(this.smsTimer) },
+
+  onLoad() {
+    const step = app.accountStep()
+    if (!step) return
     this.setData({
-      forceChange,
-      forceBind,
-      view: forceChange ? 'password' : forceBind ? 'bind' : 'menu',
-      panelTitle: forceChange ? '修改密码' : forceBind ? '绑定微信' : '',
+      [step]: true,
+      view: step === 'forceChange' ? 'password' : step === 'forceBind' ? 'bind' : 'unbind',
+      panelTitle: step === 'forceChange' ? '修改密码' : step === 'forceBind' ? '绑定微信' : '验证后解绑原微信',
     })
-    if (forceChange || forceBind) {
-      wx.hideTabBar({ animation: false })
-    }
+    wx.hideTabBar({ animation: false })
   },
 
   onShow() {
-    if (!app.requireAccess({ allowUnbound: true, allowPasswordChange: this.data.forceChange })) {
-      return
-    }
-    this.refreshSession()
+    if (app.requireAccess(this.data)) this.refreshSession()
   },
 
   refreshSession() {
-    wx.request({
+    const previousStep = app.accountStep()
+    const refresh = this.refresh = {}
+    this.setData({ sessionError: false })
+    const failed = () => {
+      if (refresh === this.refresh) this.setData({ sessionError: true })
+    }
+    app.request({
       url: `${app.globalData.apiBase}/auth/session`,
-      header: app.authHeader(),
       success: (res) => {
+        if (refresh !== this.refresh) return
         if (res.statusCode === 200 && res.data?.data?.session) {
           const session = res.data.data.session
           app.setAuth(app.globalData.token, session)
@@ -67,12 +71,15 @@ Page({
             phoneMasked: session.phoneMasked || '',
             avatarInitial: displayName ? displayName.slice(0, 1) : '员',
           })
-          if (this.data.forceBind && session.miniProgramBound) {
+          if (previousStep !== app.accountStep()) {
             wx.showTabBar({ animation: false })
-            wx.reLaunch({ url: '/pages/home/home' })
+            app.enter()
           }
+        } else {
+          failed()
         }
       },
+      fail: failed,
     })
   },
 
@@ -88,12 +95,17 @@ Page({
   },
 
   onBackMenu() {
-    if (this.data.forceChange || this.data.forceBind) return
-    this.setData({ view: 'menu', error: '', success: '' })
+    if (app.accountStep() || this.data.loading || this.data.bindLoading) return
+    this.setData({
+      view: 'menu', error: '', success: '', currentPassword: '', newPassword: '', confirmPassword: '',
+      bindStep: 'idle', bindPhone: '', bindCode: '', bindToken: '',
+      unbindStep: 'idle', unbindPhone: '', unbindCode: '', unbindToken: '',
+    })
   },
 
-  onOpenRecords() {
-    wx.navigateTo({ url: '/pages/records/records' })
+  onOpenRecords(e) {
+    const tab = e.currentTarget.dataset.tab || 'practice'
+    wx.navigateTo({ url: '/pages/records/records?tab=' + tab })
   },
 
   onOpenWrongBook() {
@@ -101,7 +113,8 @@ Page({
   },
 
   onLogout() {
-    app.clearAuth()
+    app.logout()
+    wx.showTabBar({ animation: false })
     wx.reLaunch({ url: '/pages/login/login' })
   },
 
@@ -126,6 +139,7 @@ Page({
   },
 
   onChangePassword() {
+    if (this.data.loading) return
     const { currentPassword, newPassword, confirmPassword } = this.data
     if (!currentPassword || !newPassword) {
       this.setData({ error: '请填写当前密码和新密码' })
@@ -141,37 +155,21 @@ Page({
       return
     }
     this.setData({ loading: true, error: '', success: '' })
-    wx.request({
+    app.request({
       url: `${app.globalData.apiBase}/auth/change-password`,
       method: 'POST',
       header: {
-        ...app.authHeader(),
         'Content-Type': 'application/json',
       },
       data: { currentPassword, newPassword },
       success: (res) => {
         if (res.statusCode === 200) {
-          const wasForceChange = this.data.forceChange
-          this.setData({
-            success: '密码修改成功',
-            currentPassword: '',
-            newPassword: '',
-            confirmPassword: '',
-            forceChange: false,
-          })
-          if (wasForceChange) {
-            wx.showTabBar({ animation: false })
-            const session = { ...app.globalData.session, mustChangePassword: false }
-            app.setAuth(app.globalData.token, session)
-            if (!session.miniProgramBound) {
-              wx.reLaunch({ url: '/pages/account/account?forceBind=1' })
-            } else {
-              wx.reLaunch({ url: '/pages/home/home' })
-            }
-          } else {
+          this.setData({ success: '密码修改成功', currentPassword: '', newPassword: '', confirmPassword: '' })
+          if (!this.data.forceChange) {
             this.setData({ view: 'menu' })
-            this.refreshSession()
+            wx.showToast({ title: '密码已修改', icon: 'success' })
           }
+          this.refreshSession()
         } else {
           this.setData({ error: res.data?.error?.message || '修改失败' })
         }
@@ -186,6 +184,7 @@ Page({
   },
 
   onSendBindSms() {
+    if (this.data.bindLoading || this.data.wait) return
     const { bindPhone, phoneMasked } = this.data
     if (!phoneMasked) {
       this.setData({ error: '档案未登记手机号，请联系管理员在管理后台「员工 → 账号设置」填写后再绑定' })
@@ -196,17 +195,17 @@ Page({
       return
     }
     this.setData({ bindLoading: true, error: '', success: '' })
-    wx.request({
+    app.request({
       url: `${app.globalData.apiBase}/auth/sms/send`,
       method: 'POST',
       header: {
-        ...app.authHeader(),
         'Content-Type': 'application/json',
       },
       data: { phone: bindPhone, purpose: 'bindMiniProgram' },
       success: (res) => {
         if (res.statusCode === 200) {
-          this.setData({ bindStep: 'verify', success: '验证码已发送' })
+          startCooldown(this)
+          this.setData({ bindStep: 'verify', bindCode: '', success: '验证码已发送' })
         } else {
           this.setData({ error: res.data?.error?.message || '发送失败' })
         }
@@ -221,13 +220,14 @@ Page({
   },
 
   onVerifyBindSms() {
+    if (this.data.bindLoading) return
     const { bindPhone, bindCode } = this.data
     if (!bindCode) {
       this.setData({ error: '请输入验证码' })
       return
     }
     this.setData({ bindLoading: true, error: '' })
-    wx.request({
+    app.request({
       url: `${app.globalData.apiBase}/auth/sms/verify`,
       method: 'POST',
       header: { 'Content-Type': 'application/json' },
@@ -263,21 +263,7 @@ Page({
     const loginFailed = () => {
       this.setData({ bindLoading: false, error: '微信登录失败，请重新点击完成绑定' })
     }
-    if (typeof wx.login !== 'function') {
-      loginFailed()
-      return
-    }
-    wx.login({
-      timeout: 10000,
-      success: (res) => {
-        if (typeof res?.code !== 'string' || !res.code.trim()) {
-          loginFailed()
-          return
-        }
-        this.bindWithCode(bindToken, res.code)
-      },
-      fail: loginFailed,
-    })
+    app.loginCode(code => this.bindWithCode(bindToken, code), loginFailed)
   },
 
   bindWithCode(verificationToken, code) {
@@ -291,12 +277,11 @@ Page({
         error: message + '。请重新验证短信后再绑定',
       })
     }
-    wx.request({
+    app.request({
       url: `${app.globalData.apiBase}/auth/mini-program/bind`,
       method: 'POST',
       timeout: 15000,
       header: {
-        ...app.authHeader(),
         'Content-Type': 'application/json',
       },
       data: { verificationToken, code },
@@ -305,23 +290,15 @@ Page({
           bindFailed(res.data?.error?.message || '绑定失败')
           return
         }
-        const wasForceBind = this.data.forceBind
-        app.setAuth(app.globalData.token, { ...app.globalData.session, miniProgramBound: true })
         this.setData({
           success: '微信绑定成功',
-          miniProgramBound: true,
           bindStep: 'idle',
           bindPhone: '',
           bindCode: '',
           bindToken: '',
           bindLoading: false,
-          view: 'menu',
-          forceBind: false,
         })
-        if (wasForceBind) {
-          wx.showTabBar({ animation: false })
-          wx.reLaunch({ url: '/pages/home/home' })
-        }
+        this.refreshSession()
       },
       fail: () => bindFailed('网络错误，未能确认绑定结果'),
     })
@@ -336,6 +313,7 @@ Page({
   },
 
   onSendUnbindSms() {
+    if (this.data.bindLoading || this.data.wait) return
     const { unbindPhone, phoneMasked } = this.data
     if (!phoneMasked) {
       this.setData({ error: '档案未登记手机号，请联系管理员维护后再解绑' })
@@ -346,17 +324,17 @@ Page({
       return
     }
     this.setData({ bindLoading: true, error: '', success: '' })
-    wx.request({
+    app.request({
       url: `${app.globalData.apiBase}/auth/sms/send`,
       method: 'POST',
       header: {
-        ...app.authHeader(),
         'Content-Type': 'application/json',
       },
       data: { phone: unbindPhone, purpose: 'unbindMiniProgram' },
       success: (res) => {
         if (res.statusCode === 200) {
-          this.setData({ unbindStep: 'verify', success: '验证码已发送' })
+          startCooldown(this)
+          this.setData({ unbindStep: 'verify', unbindCode: '', success: '验证码已发送' })
         } else {
           this.setData({ error: res.data?.error?.message || '发送失败' })
         }
@@ -371,13 +349,14 @@ Page({
   },
 
   onVerifyUnbindSms() {
+    if (this.data.bindLoading) return
     const { unbindPhone, unbindCode } = this.data
     if (!unbindCode) {
       this.setData({ error: '请输入验证码' })
       return
     }
     this.setData({ bindLoading: true, error: '' })
-    wx.request({
+    app.request({
       url: `${app.globalData.apiBase}/auth/sms/verify`,
       method: 'POST',
       header: { 'Content-Type': 'application/json' },
@@ -403,23 +382,35 @@ Page({
   },
 
   onUnbindMiniProgram() {
+    if (this.data.bindLoading) return
+    wx.showModal({
+      title: '确认解绑微信',
+      content: '解绑后所有设备将退出登录。换绑时需重新登录并绑定新微信。',
+      confirmText: '确认解绑',
+      confirmColor: '#A62E09',
+      success: ({ confirm }) => { if (confirm) this.unbind() },
+    })
+  },
+
+  unbind() {
+    if (this.data.bindLoading) return
     const { unbindToken } = this.data
     if (!unbindToken) {
       this.setData({ error: '请先完成短信验证' })
       return
     }
     this.setData({ bindLoading: true, error: '' })
-    wx.request({
+    app.request({
       url: `${app.globalData.apiBase}/auth/mini-program/unbind`,
       method: 'POST',
       header: {
-        ...app.authHeader(),
         'Content-Type': 'application/json',
       },
       data: { verificationToken: unbindToken },
       success: (res) => {
         if (res.statusCode === 200) {
           app.clearAuth()
+          wx.showTabBar({ animation: false })
           wx.reLaunch({ url: '/pages/login/login' })
         } else {
           this.setData({ unbindStep: 'idle', unbindToken: '', unbindCode: '', error: res.data?.error?.message || '解绑失败，请重新验证' })

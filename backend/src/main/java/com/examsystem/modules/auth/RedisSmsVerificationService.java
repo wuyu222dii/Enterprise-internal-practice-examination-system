@@ -95,13 +95,14 @@ public class RedisSmsVerificationService implements SmsVerificationService {
         String code = mock ? "123456" : String.format(Locale.ROOT, "%06d", RANDOM.nextInt(1_000_000));
         String subject = subject(phone, purpose, employeeId);
         String codeKey = prefix + "code:" + purpose;
-        redis.execute(ISSUE, List.of(codeKey), tag(subject + ":" + code));
+        // Do not accept a code while the provider has not acknowledged the send.
+        redis.delete(codeKey);
         try {
             gateway.send(phone, purpose, code);
         } catch (RuntimeException ex) {
-            redis.delete(codeKey);
             throw BusinessException.of(ErrorCode.INTERNAL_ERROR, "短信服务暂不可用，请稍后再试", 503);
         }
+        redis.execute(ISSUE, List.of(codeKey), tag(subject + ":" + code));
     }
 
     @Override

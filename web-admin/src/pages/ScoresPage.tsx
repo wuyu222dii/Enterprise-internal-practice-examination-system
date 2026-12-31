@@ -1,6 +1,6 @@
-import { Fragment, useEffect, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { apiDownload, apiFetch } from '../api/client'
+import { ApiError, apiDownload, apiFetch } from '../api/client'
 import { attemptStatusLabel, publishedExams, type AdminAttempt, type ExamSummary } from '../api/exams'
 import ExamStats, { type ExamStatsData } from '../ExamStats'
 import { formatEnterpriseTime } from '../formatTime'
@@ -68,7 +68,7 @@ function AttemptHistory({ examId, employee, scorePage }: { examId: string; emplo
     return () => controller.abort()
   }, [examId, employeeId, page])
 
-  if (error) return <p className="form-error">{error}</p>
+  if (error) return <p className="form-error" role="alert">{error}</p>
   if (!attempts) return <p>加载尝试记录中…</p>
   const back = new URLSearchParams({ employeeId, page: String(scorePage) })
   return (
@@ -114,6 +114,13 @@ export default function ScoresPage() {
   const [success, setSuccess] = useState('')
   const [exportStatus, setExportStatus] = useState('')
   const [exporting, setExporting] = useState(false)
+  const [pending, setPending] = useState<{ examId: string; jobId: string } | null>(null)
+  const pendingJob = pending?.examId === examId ? pending.jobId : null
+  const exportRequest = useRef<AbortController | null>(null)
+
+  useEffect(() => {
+    return () => exportRequest.current?.abort()
+  }, [examId])
 
   useEffect(() => {
     let active = true
@@ -149,41 +156,50 @@ export default function ScoresPage() {
 
   async function handleExport() {
     if (!examId || !canExport || exporting) return
+    const controller = new AbortController()
+    exportRequest.current = controller
+    const { signal } = controller
     setExporting(true)
-    setExportStatus('正在创建导出任务…')
+    setExportStatus(pendingJob ? '正在查询导出任务…' : '正在创建导出任务…')
     setError('')
     setSuccess('')
     try {
-      const { data } = await apiFetch<ExportJob>(`/admin/exams/${examId}/exports`, {
+      const jobId = pendingJob || (await apiFetch<ExportJob>(`/admin/exams/${examId}/exports`, {
         method: 'POST',
         body: JSON.stringify({ format: 'xlsx' }),
-      })
-      setExportStatus(`任务 ${data.jobId} 状态：${data.status}`)
-      await pollExportJob(data.jobId)
+        signal,
+      })).data.jobId
+      if (signal.aborted) return
+      setPending({ examId, jobId })
+      const deadline = Date.now() + 300_000
+      while (!signal.aborted) {
+        const { data } = await apiFetch<ExportJob>(`/admin/exports/${jobId}`, { signal })
+        if (signal.aborted) return
+        if (data.status === 'completed') {
+          await apiDownload(`/admin/exports/${jobId}/download`, `export-${jobId}.xlsx`, signal)
+          setPending(null)
+          setSuccess('导出完成，已开始下载（含成绩与作答两个工作表）')
+          return
+        }
+        if (data.status === 'failed') {
+          setPending(null)
+          throw new Error('导出任务失败，请重新导出')
+        }
+        if (Date.now() >= deadline) {
+          setError('导出超过 5 分钟，稍后可继续查询同一任务')
+          return
+        }
+        setExportStatus('正在生成成绩文件，请留在本页…')
+        await new Promise(resolve => setTimeout(resolve, 2000))
+      }
     } catch (err) {
+      if (signal.aborted) return
+      if (err instanceof ApiError && [404, 409, 410].includes(err.status)) setPending(null)
       setError(err instanceof Error ? err.message : '导出失败')
-      setExportStatus('')
     } finally {
+      setExportStatus('')
       setExporting(false)
     }
-  }
-
-  async function pollExportJob(jobId: string) {
-    for (let i = 0; i < 20; i++) {
-      const { data } = await apiFetch<ExportJob>(`/admin/exports/${jobId}`)
-      setExportStatus(`任务 ${data.jobId} 状态：${data.status}`)
-      if (data.status === 'completed') {
-        await apiDownload(`/admin/exports/${jobId}/download`, `export-${jobId}.xlsx`)
-        setSuccess('导出完成，已开始下载（含成绩与作答两个工作表）')
-        return
-      }
-      if (data.status === 'failed') {
-        setError('导出任务失败')
-        return
-      }
-      await new Promise((resolve) => setTimeout(resolve, 500))
-    }
-    setError('导出仍在处理，请稍后重试下载')
   }
 
   return (
@@ -192,8 +208,8 @@ export default function ScoresPage() {
         <h1>成绩与报表</h1>
         <p className="page-desc">按发布时的应考名单汇总。最高有效分计入成绩，同分取最早交卷的一次。</p>
       </header>
-      {error && <p className="form-error">{error}</p>}
-      {success && <p className="form-success">{success}</p>}
+      {error && <p className="form-error" role="alert">{error}</p>}
+      {success && <p className="form-success" role="status">{success}</p>}
 
       <section className="card">
         <h2>选择考试</h2>
@@ -204,6 +220,7 @@ export default function ScoresPage() {
               setParams({ examId: e.target.value })
               setSuccess('')
               setError('')
+              setPending(null)
               setExportStatus('')
             }} disabled={loading || exporting}>
               <option value="" disabled>请选择考试</option>
@@ -215,23 +232,27 @@ export default function ScoresPage() {
             setRefresh(value => value + 1)
           }}>刷新成绩</button>
           <button type="button" className="btn-primary" onClick={handleExport} disabled={!canExport || exporting}>
-            {cancelled ? '导出历史记录' : '导出 Excel'}
+            {exporting ? '正在导出…' : pendingJob ? '继续查询并下载' : cancelled ? '导出历史记录' : '导出 Excel'}
           </button>
           {examId && <Link to={`/monitor?examId=${examId}`}>考试监控</Link>}
         </div>
-        {exportStatus && <p className="stub-note">{exportStatus}</p>}
-        {!loading && !examId && <p className="stub-note">暂无已发布考试，请在考试列表中查看其他场次。</p>}
+        {ready && summary.resultLocked && !cancelled && <p className="locked-banner">结果已锁定，暂时无法导出成绩。</p>}
+        {exportStatus && <p className="stub-note" role="status">{exportStatus}</p>}
+        {!error && !loading && !examId && <p className="stub-note">暂无已发布考试，请在考试列表中查看其他场次。</p>}
       </section>
 
+      {!ready && !error && (loading || !!examId) && <p className="stub-note" role="status">正在读取本场成绩…</p>}
       {ready && (
         <>
           <section className="card monitor-dense">
-            <h2>成绩汇总</h2>
-            <ExamStats data={summary} />
+            <details>
+              <summary>本场统计与参与分布　应考 {summary.participation.assignedCount} 人 · 已参加 {summary.participation.joinedCount} 人{!cancelled && !summary.resultLocked && ' · 有效成绩 ' + summary.results.officialValidCount + ' 人'}</summary>
+              <ExamStats data={summary} />
+            </details>
           </section>
           <section className="card">
-            <h2>员工成绩</h2>
-            <p className="page-desc">共 {scores.total} 人。展开员工的全部尝试，在详情中查看试卷或作废指定尝试。</p>
+            <h2>员工成绩 <small>共 {scores.total} 人</small></h2>
+            <p className="page-desc">点计入成绩的次数可直接查看试卷。展开全部尝试，比较历次作答。</p>
             <div style={{ overflowX: 'auto' }}>
               <table className="data-table">
                 <thead>
@@ -241,6 +262,7 @@ export default function ScoresPage() {
                   </tr>
                 </thead>
                 <tbody>
+                  {!scores.items.length && <tr><td colSpan={9}>本页暂无员工成绩</td></tr>}
                   {scores.items.map(row => {
                     const expanded = row.employeeId === employeeId
                     return (
@@ -250,9 +272,13 @@ export default function ScoresPage() {
                           <td>{row.departmentPath || '—'}</td>
                           <td>{row.participationStatus}</td>
                           <td>{row.totalScore == null ? '—' : `${row.totalScore} / ${row.maxScore ?? '—'}`}</td>
-                          <td>{row.passed == null ? '—' : row.passed ? '通过' : '未通过'}</td>
+                          <td>{row.passed == null ? '—' : <span className={row.passed ? 'badge ok' : 'badge warn'}>{row.passed ? '通过' : '未通过'}</span>}</td>
                           <td>{row.effectiveSeconds == null ? '—' : `${row.effectiveSeconds} 秒`}</td>
-                          <td>{row.officialAttemptNumber == null ? '—' : `第 ${row.officialAttemptNumber} 次`}</td>
+                          <td>{row.officialAttemptId && row.officialAttemptNumber != null ? (
+                            <Link to={'/exams/' + encodeURIComponent(examId) + '/attempts/' + encodeURIComponent(row.officialAttemptId) + '?page=' + page}>
+                              第 {row.officialAttemptNumber} 次
+                            </Link>
+                          ) : '—'}</td>
                           <td>{row.validAttempts} / {row.totalAttempts}</td>
                           <td>{row.totalAttempts > 0 ? (
                             <button type="button" className="btn-text" aria-expanded={expanded}

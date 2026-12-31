@@ -33,9 +33,8 @@ Page({
 
   loadSession() {
     this.setData({ loading: true, error: '' })
-    wx.request({
+    app.request({
       url: `${app.globalData.apiBase}/practice/sessions/${this.data.sessionId}`,
-      header: app.authHeader(),
       success: (res) => {
         if (res.statusCode === 200 && res.data?.data) {
           const session = res.data.data
@@ -46,7 +45,7 @@ Page({
             currentIndex: index,
             currentItem,
             finished: session.status !== 'in_progress',
-            selectedKeys: [],
+            selectedKeys: [], feedback: null,
             isEssay: currentItem?.type === 'essay',
             essayText: '',
             displayOptions: this.buildOptions(currentItem, [], null),
@@ -135,12 +134,11 @@ Page({
       })
       return
     }
-    this.setData({ submitting: true })
-    wx.request({
+    this.setData({ submitting: true, answerError: '' })
+    app.request({
       url: `${app.globalData.apiBase}/practice/sessions/${sessionId}/answers`,
       method: 'POST',
       header: {
-        ...app.authHeader(),
         'Content-Type': 'application/json',
       },
       data: {
@@ -155,12 +153,16 @@ Page({
           }
           this.applySelection(this.data.selectedKeys, fb)
         } else {
-          if (res.statusCode === 409) this.loadSession()
-          wx.showToast({ title: res.data?.error?.message || '提交失败', icon: 'none' })
+          if (res.statusCode === 409) {
+            wx.showToast({ title: '进度已变更，正在同步', icon: 'none' })
+            this.loadSession()
+          } else {
+            this.setData({ answerError: res.data?.error?.message || '提交失败，请重试' })
+          }
         }
       },
       fail: () => {
-        wx.showToast({ title: '网络错误', icon: 'none' })
+        this.setData({ answerError: '网络错误，答案已保留在当前页面，请重试' })
       },
       complete: () => {
         this.setData({ submitting: false })
@@ -169,6 +171,7 @@ Page({
   },
 
   onNext() {
+    if (!this.data.feedback || this.data.submitting) return
     const { session, currentIndex } = this.data
     const items = session?.items || []
     const nextIndex = currentIndex + 1
@@ -176,6 +179,7 @@ Page({
       this.onFinish()
       return
     }
+    wx.pageScrollTo({ scrollTop: 0, duration: 0 })
     this.setData({
       currentIndex: nextIndex,
       currentItem: items[nextIndex],
@@ -188,10 +192,11 @@ Page({
   },
 
   onFinish() {
-    wx.request({
+    if (this.data.submitting) return
+    this.setData({ submitting: true })
+    app.request({
       url: `${app.globalData.apiBase}/practice/sessions/${this.data.sessionId}/finish`,
       method: 'POST',
-      header: app.authHeader(),
       success: (res) => {
         if (res.statusCode !== 200) {
           wx.showToast({ title: res.data?.error?.message || '完成练习失败', icon: 'none' })
@@ -202,14 +207,15 @@ Page({
         })
       },
       fail: () => wx.showToast({ title: '网络错误，请重试', icon: 'none' }),
+      complete: () => this.setData({ submitting: false }),
     })
   },
 
   onEnd() {
-    endPractice(this.data.sessionId, () => wx.navigateBack())
+    endPractice(this.data.sessionId, () => getCurrentPages().length > 1 ? wx.navigateBack() : this.onBackHome())
   },
 
   onBackHome() {
-    wx.switchTab({ url: '/pages/home/home' })
+    wx.switchTab({ url: '/pages/practice/practice' })
   },
 })

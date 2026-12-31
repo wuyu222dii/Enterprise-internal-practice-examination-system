@@ -4,13 +4,14 @@ info:
   version: 1.0.0
   description: |
     MVP 完整接口规格。全局约定见 [00-API设计说明.md](./00-API设计说明.md)。
-    分域行为见 01~07 Markdown 文档。
+    分域行为见 01~07 Markdown 文档。小程序可走公网或内网。正式作答和管理仅限内网。
+    入口由可信网关标识，客户端不能通过自报 clientType 获取其他端权限。
   contact:
     name: Exam System Team
 
 servers:
   - url: /api/v1
-    description: 单租户企业内网 API
+    description: 单一后端，外网入口仅允许小程序的账号、学习和个人查询操作
 
 tags:
   - name: Auth
@@ -49,6 +50,7 @@ paths:
       tags: [Auth]
       operationId: authLogin
       summary: 工号密码登录
+      description: 外网只签发 miniProgram 会话。内网 examWeb 与 adminWeb 分别登录，后者须具备管理资格。
       security: []
       x-fr-ids: [FR-AUTH-01]
       x-page-ids: [MP-01, EX-01, AD-01]
@@ -65,7 +67,23 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/SessionResponse'
+                allOf:
+                  - $ref: '#/components/schemas/SessionResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [token, session]
+                        properties:
+                          token: { type: string, description: 仅用于当前客户端的会话凭据 }
+        '403':
+          description: 当前入口或管理端资格不允许
+        '422':
+          description: 缺失或无效的微信临时登录码或客户端类型
+        '502':
+          description: 微信服务响应异常
+        '503':
+          description: 微信配置不可用
         '401':
           description: 工号或密码错误、账号停用及锁定均返回相同的 401 提示
 
@@ -121,8 +139,10 @@ paths:
       tags: [Auth]
       operationId: authSendSms
       summary: 发送短信验证码
-      security: []
-      description: 验证码 5 分钟有效，累计错 5 次后失效。无匹配档案时也返回 200，不发送短信。
+      security:
+        - sessionAuth: []
+        - {}
+      description: 绑定和解绑须携带小程序会话，找回密码可匿名。验证码 5 分钟有效，累计错 5 次后失效。无匹配档案时也返回 200，不发送短信。
       x-fr-ids: [FR-AUTH-03]
       x-page-ids: [EX-01, MP-12, AD-01]
       requestBody:
@@ -144,8 +164,10 @@ paths:
       tags: [Auth]
       operationId: authVerifySms
       summary: 校验短信验证码
-      security: []
-      description: 验证令牌仅可使用一次，10 分钟有效，绑定用途与手机号。
+      security:
+        - sessionAuth: []
+        - {}
+      description: 绑定和解绑须携带小程序会话，找回密码可匿名。验证令牌仅可使用一次，10 分钟有效，绑定用途与手机号。
       x-fr-ids: [FR-AUTH-03]
       x-page-ids: [EX-01, MP-12, AD-01]
       requestBody:
@@ -1893,7 +1915,7 @@ paths:
         - $ref: '#/components/parameters/PageSize'
       responses:
         '200':
-          description: 每次作答一条，员工可见字段与单次结果使用相同的公开策略
+          description: 仅限本人。每次作答一条摘要，可包含复盘资格，禁止逐题内容。读取列表不触发披露。
           content:
             application/json:
               schema:
@@ -1908,7 +1930,10 @@ paths:
                             properties:
                               items:
                                 type: array
-                                items: { $ref: '#/components/schemas/EmployeeAttemptResult' }
+                                items:
+                                  allOf:
+                                    - $ref: '#/components/schemas/EmployeeAttemptResult'
+                                    - not: { required: [items] }
 
   /exams/{id}/attempts:
     post:
@@ -2077,6 +2102,7 @@ paths:
       tags: [Score]
       operationId: getAttemptResult
       summary: 受控结果/复盘
+      description: 内外网均复核本人归属与结果状态。整场结束且无剩余合法机会，按独立开关公开答案和解析。首次返回获准的明细时记审计。
       x-fr-ids: [FR-SCR-04]
       x-page-ids: [EX-05, MP-11]
       x-sys-ids: [SYS-04]
@@ -2553,8 +2579,7 @@ components:
     sessionAuth:
       type: http
       scheme: bearer
-      bearerFormat: JWT
-      description: 亦可用 HttpOnly Session Cookie，二者等价
+      description: 服务端 Redis 保存的会话，按登录用途授权。旧版无用途会话须重新登录。
 
   parameters:
     ResourceId:
@@ -2692,6 +2717,7 @@ components:
         - AUTH_ACCOUNT_DISABLED
         - AUTH_SESSION_EXPIRED
         - AUTH_PASSWORD_CHANGE_REQUIRED
+        - AUTH_WECHAT_REQUIRED
         - AUTH_SMS_RATE_LIMITED
         - ORG_DEPARTMENT_NAME_DUPLICATE
         - ORG_LAST_OUTAGE_ADMIN
@@ -2727,6 +2753,11 @@ components:
     LoginRequest:
       type: object
       required: [employeeNo, password, clientType]
+      if:
+        properties:
+          clientType: { const: miniProgram }
+      then:
+        required: [code]
       properties:
         employeeNo:
           type: string
@@ -2735,6 +2766,11 @@ components:
           format: password
         clientType:
           $ref: '#/components/schemas/ClientType'
+        code:
+          type: string
+          minLength: 1
+          maxLength: 512
+          description: 小程序登录取本次 wx.login 临时凭证，绑定时另取新码。
 
     Session:
       type: object
@@ -2757,6 +2793,9 @@ components:
           type: boolean
         miniProgramBound:
           type: boolean
+        wechatMatched:
+          type: boolean
+          description: 本小程序会话对应的微信身份与档案绑定相符。未匹配时仅允许必要的账号操作。
         phoneMasked:
           type: [string, 'null']
 
@@ -3584,6 +3623,9 @@ components:
       description: 单次作答实际获准披露的内容。未授权字段省略。未公开结论时同时省略 passed 和 passingScore。
       required: [attemptId, examId, attemptNumber, attemptStatus, voided, visibility, remainingAttempts, canStartNewAttempt]
       properties:
+        isOfficialAttempt:
+          type: boolean
+          description: 仅已公开总分并存在官方成绩时提供，取有效最高分，同分取最早达到者。
         examTitle: { type: string }
         examCode: { type: [string, 'null'] }
         startedAt: { type: string, format: date-time }

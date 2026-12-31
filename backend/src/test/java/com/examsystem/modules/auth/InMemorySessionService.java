@@ -11,7 +11,7 @@ import java.util.concurrent.ConcurrentHashMap;
 @Profile("test")
 public class InMemorySessionService extends SessionService {
 
-    private final Map<String, String> sessions = new ConcurrentHashMap<>();
+    private final Map<String, Session> sessions = new ConcurrentHashMap<>();
     private final Map<String, java.util.Set<String>> employeeSessions = new ConcurrentHashMap<>();
 
     public InMemorySessionService() {
@@ -19,19 +19,19 @@ public class InMemorySessionService extends SessionService {
     }
 
     @Override
-    public void storeSession(String token, String employeeId) {
-        sessions.put(token, employeeId);
-        employeeSessions.computeIfAbsent(employeeId, k -> ConcurrentHashMap.newKeySet()).add(token);
+    public void storeSession(String token, Session session) {
+        sessions.put(token, session);
+        employeeSessions.computeIfAbsent(session.employeeId(), k -> ConcurrentHashMap.newKeySet()).add(token);
     }
 
     @Override
-    public Optional<String> getEmployeeId(String token) {
+    public Optional<Session> getSession(String token) {
         return Optional.ofNullable(sessions.get(token));
     }
 
     @Override
     public void invalidateSession(String token) {
-        Optional<String> employeeId = getEmployeeId(token);
+        Optional<String> employeeId = getSession(token).map(Session::employeeId);
         sessions.remove(token);
         employeeId.ifPresent(id -> {
             java.util.Set<String> tokens = employeeSessions.get(id);
@@ -42,16 +42,8 @@ public class InMemorySessionService extends SessionService {
     }
 
     @Override
-    public void invalidateOtherSessions(String employeeId, String currentToken) {
-        java.util.Set<String> tokens = employeeSessions.get(employeeId);
-        if (tokens == null) {
-            return;
-        }
-        for (String token : java.util.Set.copyOf(tokens)) {
-            if (!token.equals(currentToken)) {
-                invalidateSession(token);
-            }
-        }
+    protected java.util.Set<String> tokensFor(String employeeId) {
+        return java.util.Set.copyOf(employeeSessions.getOrDefault(employeeId, java.util.Set.of()));
     }
 
     @Override

@@ -1,55 +1,71 @@
 <view class="page">
-    <view class="header">
-      <view class="header-title">{{modeTitle}}</view>
-      <view class="header-sub">{{mode === 'targeted' ? '专项练习 · 按分类/知识点筛选' : '选择题库后开始'}}，不计入正式成绩</view>
-    </view>
-  <view class="body">
-    <view wx:if="{{loading}}" class="stub">加载中…</view>
-    <view wx:if="{{error}}" class="error">{{error}}</view>
+  <view class="header">
+    <view class="header-title">练习中心</view>
+    <view class="header-sub">根据需要选择题库和练习方式</view>
+  </view>
+  <view wx:if="{{activeMock}}" class="card continue-card">
+    <view class="menu-copy"><view class="card-title">模拟进行中</view><view class="card-meta">{{activeMock.questionCount}} 题 · 限时 {{activeMock.durationMinutes}} 分钟</view></view>
+    <navigator class="text-link" url="/pages/mock-exam/mock-exam?id={{activeMock.id}}">继续模拟 ›</navigator>
+  </view>
+  <view wx:if="{{mockFailed}}" class="error">模拟进度获取失败，请进入模拟考试重试。</view>
+  <view class="stub" wx:if="{{loading}}">正在核对练习进度…</view>
+  <view class="error" wx:if="{{error}}">{{error}}<button bindtap="onShow">重新读取进度</button></view>
 
-    <view wx:if="{{activeSession}}" class="continue-card" bindtap="onContinue">
-      <view>
-        <view class="continue-title">继续进行中的练习</view>
-        <view class="continue-meta">{{activeSession.questionCount}} 题 · {{activeSession.mode}}</view>
-      </view>
-      <text class="chevron">›</text>
+  <block wx:if="{{!loading && !failed}}">
+    <view class="card" wx:if="{{activeSession}}">
+      <view class="row"><text class="card-title">{{activeSession.label}}</text><text class="tag">进行中</text></view>
+      <view class="card-meta">已完成 {{activeSession.currentIndex}} / {{activeSession.questionCount}} 题</view>
+      <view class="progress-track"><view class="progress-fill" style="width:{{activeSession.percent}}%"></view></view>
+      <button class="btn-primary" bindtap="onContinue">继续练习</button>
+      <button class="btn-ghost danger" bindtap="onEnd">提前结束本次练习</button>
     </view>
-
-    <button wx:if="{{activeSession}}" bindtap="onEnd">结束原练习</button>
-    <view wx:if="{{!loading && banks.length === 0}}" class="card">
+    <view class="card" wx:elif="{{!banks.length}}">
       <view class="card-title">暂无开放练习的题库</view>
+      <view class="card-meta">请联系管理员开放题库</view>
     </view>
-
-    <view wx:if="{{banks.length > 0 && !activeSession}}" class="card">
+    <view class="card" wx:else>
+      <view class="segments">
+        <button wx:for="{{modes}}" wx:key="value" class="{{mode === item.value ? 'active' : ''}}" data-mode="{{item.value}}" disabled="{{starting}}" bindtap="onMode">{{item.label}}</button>
+      </view>
       <view class="field">
-        <text class="field-label">选择题库</text>
-        <picker mode="selector" range="{{banks}}" range-key="name" bindchange="onBankChange">
-          <view class="field-input picker-value">{{selectedBankName || '请选择题库'}}</view>
+        <view class="field-label">题库</view>
+        <picker range="{{banks}}" range-key="name" value="{{bankIndex}}" disabled="{{starting}}" bindchange="onBankChange">
+          <view class="field-input picker-value">{{selectedBankName}}</view>
         </picker>
       </view>
-      <view wx:if="{{mode === 'targeted'}}" class="field">
-        <text class="field-label">分类</text>
-        <picker mode="selector" range="{{categoryNames}}" bindchange="onCategoryChange">
-          <view class="field-input picker-value">{{selectedCategoryName}}</view>
-        </picker>
-      </view>
-      <view wx:if="{{mode === 'targeted'}}" class="field">
-        <text class="field-label">知识点</text>
-        <picker mode="selector" range="{{kpNames}}" bindchange="onKpChange">
-          <view class="field-input picker-value">{{selectedKpName}}</view>
-        </picker>
-      </view>
+      <block wx:if="{{mode === 'targeted'}}">
+        <view class="field">
+          <view class="field-label">分类</view>
+          <picker range="{{categoryNames}}" value="{{selectedCategoryIndex}}" disabled="{{starting}}" bindchange="onCategoryChange">
+            <view class="field-input picker-value">{{selectedCategoryName}}</view>
+          </picker>
+        </view>
+        <view class="field" wx:if="{{selectedCategoryIndex}}">
+          <view class="field-label">知识点（可选）</view>
+          <picker range="{{kpNames}}" value="{{selectedKpIndex}}" disabled="{{starting}}" bindchange="onKpChange">
+            <view class="field-input picker-value">{{selectedKpName}}</view>
+          </picker>
+        </view>
+      </block>
       <view wx:if="{{mode !== 'sequential' && questionCount}}" class="field">
-        <text class="field-label">题量</text>
-        <picker range="{{countLabels}}" value="{{countIndex}}" bindchange="onCountChange">
+        <view class="field-label">题量</view>
+        <picker range="{{countLabels}}" value="{{countIndex}}" disabled="{{starting}}" bindchange="onCountChange">
           <view class="field-input picker-value">{{questionCount}} 题</view>
         </picker>
       </view>
-      <view class="card-meta summary-line" wx:if="{{mode === 'targeted' && !selectedCategoryIndex}}">请先选择分类</view>
-      <view class="card-meta summary-line" wx:else>当前可用 {{availableCount}} 题{{mode !== 'sequential' && !questionCount ? '，不足 10 题' : ''}}</view>
-      <button class="btn-primary" loading="{{starting}}" bindtap="onStart" disabled="{{loading || starting || !availableCount || (mode !== 'sequential' && !questionCount)}}">
+      <view class="card-meta" wx:if="{{mode === 'targeted' && !selectedCategoryIndex}}">请选择练习分类</view>
+      <view class="card-meta" wx:else>可用 {{availableCount}} 题{{mode === 'sequential' ? ' · 按顺序记录进度' : !questionCount ? '，当前范围不足 10 题' : ''}}</view>
+      <button class="btn-primary" loading="{{starting}}" bindtap="onStart" disabled="{{starting || !availableCount || (mode !== 'sequential' && !questionCount)}}">
         {{mode === 'sequential' && roundCompleted ? '本轮已完成，重新开始' : '开始练习'}}
       </button>
     </view>
+  </block>
+  <view class="menu">
+    <navigator class="menu-item" url="/pages/wrong-book/wrong-book">
+      <view class="study-link"><image src="/assets/tab/mode-wrong.png"/>错题本</view><text class="chevron">›</text>
+    </navigator>
+    <navigator wx:if="{{!activeMock}}" class="menu-item" url="/pages/mock/mock">
+      <view class="study-link"><image src="/assets/tab/mock-active.png"/>模拟考试</view><text class="chevron">›</text>
+    </navigator>
   </view>
 </view>

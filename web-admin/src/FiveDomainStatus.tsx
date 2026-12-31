@@ -18,12 +18,13 @@ interface DomainInput {
   lifecycle?: string | null
   runStatus?: string | null
   remainingAttempts?: number | null
+  attemptCount?: number
   resultState?: string | null
   resultLocked?: boolean | null
   participationLabel?: string | null
 }
 
-export function lifecycleLabel(value?: string | null) {
+function lifecycleLabel(value?: string | null) {
   if (!value) return '—'
   return LIFECYCLE_LABEL[value] ?? value
 }
@@ -37,24 +38,24 @@ export function FiveDomainStatus(props: DomainInput) {
   return (
     <dl className="domain-status">
       <div>
-        <dt>生命周期</dt>
+        <dt>考试状态</dt>
         <dd>{lifecycleLabel(props.lifecycle)}</dd>
       </div>
       <div>
-        <dt>运行</dt>
-        <dd>{run}</dd>
+        <dt>运行状态</dt>
+        <dd className={run === '正常' ? 'badge ok' : 'badge warn'}>{run}</dd>
       </div>
-      <div>
+      {props.participationLabel && <div>
         <dt>参与</dt>
-        <dd>{props.participationLabel || '—'}</dd>
-      </div>
-      <div>
-        <dt>尝试</dt>
-        <dd>{attempt}</dd>
-      </div>
+        <dd>{props.participationLabel}</dd>
+      </div>}
+      {(props.remainingAttempts != null || props.attemptCount != null) && <div>
+        <dt>{props.attemptCount == null ? '尝试' : '尝试总数'}</dt>
+        <dd>{props.attemptCount ?? attempt}</dd>
+      </div>}
       <div>
         <dt>结果</dt>
-        <dd>{result}</dd>
+        <dd className={props.resultLocked ? 'danger' : undefined}>{result}</dd>
       </div>
     </dl>
   )

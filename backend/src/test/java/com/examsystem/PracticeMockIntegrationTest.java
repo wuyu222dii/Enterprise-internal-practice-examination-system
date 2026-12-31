@@ -1,8 +1,12 @@
 package com.examsystem;
 
+import com.examsystem.modules.auth.WechatOpenIdResolver;
+import com.examsystem.modules.organization.repository.EmployeeRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -30,10 +34,33 @@ class PracticeMockIntegrationTest {
     @Autowired
     private ObjectMapper objectMapper;
 
+    @Autowired
+    private EmployeeRepository employees;
+
+    @Autowired
+    private WechatOpenIdResolver wechat;
+
+    private String token;
+    private String originalOpenId;
+
+    @BeforeEach
+    void loginBoundEmployee() throws Exception {
+        var employee = employees.findByEmployeeNo("EXAM001").orElseThrow();
+        originalOpenId = employee.getMiniProgramOpenId();
+        employee.setMiniProgramOpenId(wechat.resolve("practice"));
+        employees.save(employee);
+        token = TestAuthHelper.loginMini(mockMvc, objectMapper, "EXAM001", "practice");
+    }
+
+    @AfterEach
+    void restoreBinding() {
+        var employee = employees.findByEmployeeNo("EXAM001").orElseThrow();
+        employee.setMiniProgramOpenId(originalOpenId);
+        employees.save(employee);
+    }
+
     @Test
     void practiceSingleActiveSessionWrongBookMoveAndAbandonMutex() throws Exception {
-        String token = TestAuthHelper.loginAdminForExamClient(mockMvc, objectMapper);
-
         MvcResult created = mockMvc.perform(post("/practice/sessions")
                         .header("Authorization", "Bearer " + token)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -111,8 +138,6 @@ class PracticeMockIntegrationTest {
 
     @Test
     void mockSingleActiveAndAbandonBlocksTimeoutFinish() throws Exception {
-        String token = TestAuthHelper.loginAdminForExamClient(mockMvc, objectMapper);
-
         MvcResult created = mockMvc.perform(post("/mock/attempts")
                         .header("Authorization", "Bearer " + token)
                         .header("Idempotency-Key", UUID.randomUUID().toString())
@@ -153,7 +178,6 @@ class PracticeMockIntegrationTest {
 
     @Test
     void sequentialPracticeContinuesFromLastQuestionAndRestartRoundResets() throws Exception {
-        String token = TestAuthHelper.loginAdminForExamClient(mockMvc, objectMapper);
         abandonActivePractice(token);
 
         MvcResult first = mockMvc.perform(post("/practice/sessions")

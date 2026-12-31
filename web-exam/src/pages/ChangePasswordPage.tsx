@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { apiFetch, getStoredSession, getToken, setAuth } from '../api/client'
+import { useLocation, useNavigate } from 'react-router-dom'
+import { ApiError, apiFetch, examDestination, getStoredSession, getToken, setAuth } from '../api/client'
 import { PASSWORD_POLICY_HINT, validatePasswordPolicy } from '../passwordPolicy'
 
 interface SessionDto {
@@ -12,6 +12,7 @@ interface SessionDto {
 
 export default function ChangePasswordPage() {
   const navigate = useNavigate()
+  const next = examDestination(useLocation().search)
   const [currentPassword, setCurrentPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
@@ -19,15 +20,19 @@ export default function ChangePasswordPage() {
   const [loading, setLoading] = useState(false)
   const session = getStoredSession<SessionDto>()
 
+  const mismatch = Boolean(confirmPassword && newPassword !== confirmPassword)
+
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
+    const form = e.currentTarget
     setError('')
     if (newPassword !== confirmPassword) {
-      setError('两次输入的新密码不一致')
+      form.querySelector<HTMLInputElement>('#confirmation')?.focus()
       return
     }
     const policyError = validatePasswordPolicy(newPassword, session?.employeeNo)
     if (policyError) {
+      form.querySelector<HTMLInputElement>('#new-password')?.focus()
       setError(policyError)
       return
     }
@@ -39,8 +44,13 @@ export default function ChangePasswordPage() {
       })
       const { data } = await apiFetch<{ session: SessionDto }>('/auth/session')
       setAuth(getToken() ?? '', data.session)
-      navigate('/tasks', { replace: true })
+      navigate(next, { replace: true })
     } catch (err) {
+      if (err instanceof ApiError && err.code === 'AUTH_INVALID_CREDENTIALS') {
+        form.querySelector<HTMLInputElement>('#current-password')?.focus()
+      } else if (err instanceof ApiError && err.code === 'AUTH_PASSWORD_POLICY_VIOLATION') {
+        form.querySelector<HTMLInputElement>('#new-password')?.focus()
+      }
       setError(err instanceof Error ? err.message : '修改失败')
     } finally {
       setLoading(false)
@@ -48,18 +58,18 @@ export default function ChangePasswordPage() {
   }
 
   return (
-    <div className="login-page">
-      <div className="login-card">
+    <main className="password-page">
+      <div className="login-card card">
         <h1>修改密码</h1>
-        <p className="login-subtitle">
+        <p className="login-hint">
           {session?.displayName ? `${session.displayName}，请设置新密码后继续` : '首登须修改密码'}
         </p>
-        <p className="login-hint">{PASSWORD_POLICY_HINT}</p>
-        <form onSubmit={handleSubmit}>
+        <form onSubmit={handleSubmit} onInput={() => setError('')}>
           <label>
             当前密码
             <input
               type="password"
+              id="current-password"
               value={currentPassword}
               onChange={(e) => setCurrentPassword(e.target.value)}
               required
@@ -70,6 +80,8 @@ export default function ChangePasswordPage() {
             新密码
             <input
               type="password"
+              id="new-password"
+              aria-describedby="password-policy"
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
               required
@@ -78,10 +90,14 @@ export default function ChangePasswordPage() {
               autoComplete="new-password"
             />
           </label>
+          <p className="login-hint" id="password-policy">{PASSWORD_POLICY_HINT}</p>
           <label>
             确认新密码
             <input
               type="password"
+              id="confirmation"
+              aria-invalid={mismatch}
+              aria-describedby={mismatch ? 'mismatch' : undefined}
               value={confirmPassword}
               onChange={(e) => setConfirmPassword(e.target.value)}
               required
@@ -90,12 +106,13 @@ export default function ChangePasswordPage() {
               autoComplete="new-password"
             />
           </label>
-          {error && <p className="form-error">{error}</p>}
+          {mismatch && <p className="form-error" role="alert" id="mismatch">两次输入的新密码不一致</p>}
+          {error && <p className="form-error" role="alert">{error}</p>}
           <button type="submit" className="btn-primary" disabled={loading}>
             {loading ? '提交中…' : '确认修改'}
           </button>
         </form>
       </div>
-    </div>
+    </main>
   )
 }

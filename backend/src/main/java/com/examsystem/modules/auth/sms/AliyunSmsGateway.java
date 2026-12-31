@@ -1,8 +1,5 @@
 package com.examsystem.modules.auth.sms;
 
-import com.examsystem.common.LogSanitizer;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
@@ -29,7 +26,6 @@ import java.util.UUID;
 @ConditionalOnProperty(name = "exam.sms.provider", havingValue = "aliyun")
 public class AliyunSmsGateway implements SmsGateway {
 
-    private static final Logger log = LoggerFactory.getLogger(AliyunSmsGateway.class);
     private static final HttpClient HTTP = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(5))
             .build();
@@ -90,18 +86,12 @@ public class AliyunSmsGateway implements SmsGateway {
                     .GET()
                     .build();
             HttpResponse<String> response = HTTP.send(request, HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() >= 300 || (response.body() != null && response.body().contains("\"Code\"")
-                    && !response.body().contains("\"OK\""))) {
-                log.warn("Aliyun SMS failed status={} bodyLength={} phone={}",
-                        response.statusCode(),
-                        response.body() == null ? 0 : response.body().length(),
-                        LogSanitizer.maskPhone(phone));
-                throw new IllegalStateException("Aliyun SMS rejected the request");
-            }
+            SmsReceipt.ALIYUN.check(response.statusCode(), response.body());
         } catch (IllegalStateException e) {
             throw e;
         } catch (Exception e) {
-            throw new IllegalStateException("Aliyun SMS send failed: " + e.getMessage(), e);
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+            throw new IllegalStateException("SMS provider unavailable");
         }
     }
 

@@ -31,23 +31,23 @@ export function FiveDomainStatus(props: DomainInput) {
   return (
     <dl className="domain-status">
       <div>
-        <dt>生命周期</dt>
+        <dt>考试状态</dt>
         <dd>{lifecycleLabel(props.lifecycle)}</dd>
       </div>
       <div>
-        <dt>运行</dt>
+        <dt>运行状态</dt>
         <dd>{run}</dd>
       </div>
       <div>
-        <dt>参与</dt>
+        <dt>参与情况</dt>
         <dd>{props.participationLabel || '—'}</dd>
       </div>
       <div>
-        <dt>尝试</dt>
+        <dt>作答次数</dt>
         <dd>{attempt}</dd>
       </div>
       <div>
-        <dt>结果</dt>
+        <dt>成绩公开</dt>
         <dd>{result}</dd>
       </div>
     </dl>

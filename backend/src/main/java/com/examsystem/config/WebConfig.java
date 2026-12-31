@@ -39,7 +39,7 @@ public class WebConfig {
     SmartInitializingSingleton initializeExamValidation(Validator validator) {
         // Include a list element so the first concurrent saves don't initialize its validator.
         return () -> {
-            validator.validate(new LoginRequest("", "", ""));
+            validator.validate(new LoginRequest("", "", "", null));
             validator.validate(new SaveAnswerRequest(List.of("A"), 1));
         };
     }

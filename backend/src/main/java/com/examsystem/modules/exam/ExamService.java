@@ -583,9 +583,12 @@ public class ExamService {
         return employeeExamToDto(exam, employeeId);
     }
 
-    @Transactional
+    @Transactional(readOnly = true)
     public PageDto<Map<String, Object>> listExamRecords(int page, int pageSize) {
         String employeeId = SecurityUtils.requirePrincipal().getEmployeeId();
+        if (page < 1 || pageSize < 1 || pageSize > 100) {
+            throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "页码须大于零，每页限 1 至 100 条记录", 422);
+        }
         Page<ExamAttempt> result = attemptRepository.findByEmployeeIdOrderByCreatedAtDesc(
                 employeeId, PageRequest.of(page - 1, pageSize));
         Set<String> examIds = result.getContent().stream()
@@ -599,19 +602,15 @@ public class ExamService {
                 .collect(Collectors.toCollection(LinkedHashSet::new));
         Map<String, ExamPublishedVersion> versions = publishedVersionRepository.findAllById(versionIds).stream()
                 .collect(Collectors.toMap(ExamPublishedVersion::getId, version -> version));
-        Set<String> attemptIds = result.getContent().stream()
-                .map(ExamAttempt::getId)
-                .collect(Collectors.toCollection(LinkedHashSet::new));
-        Map<String, ExamResult> results = resultRepository.findByExamAttemptIdIn(attemptIds).stream()
-                .collect(Collectors.toMap(ExamResult::getExamAttemptId, examResult -> examResult));
+        Map<String, ExamScores.Employee> histories = new HashMap<>();
         Instant now = Instant.now();
         return new PageDto<>(result.getContent().stream()
                 .map(attempt -> attemptSummaryToDto(
                         attempt,
                         exams.get(attempt.getExamId()),
                         versions.get(attempt.getPublishedVersionId()),
-                        results.get(attempt.getId()),
-                        now))
+                        histories.computeIfAbsent(attempt.getExamId(), id -> examScores.employee(id, employeeId)),
+                        now, false))
                 .toList(),
                 result.getTotalElements(), page, pageSize);
     }
@@ -865,13 +864,14 @@ public class ExamService {
 
     @Transactional
     public Map<String, Object> getAttemptResult(String attemptId) {
-        ExamAttempt attempt = getAttempt(attemptId);
+        // Keep cancellation, outage locks and voiding ordered with first disclosure.
+        Exam exam = examRepository.findForReview(attemptId)
+                .orElseThrow(() -> BusinessException.of(ErrorCode.NOT_FOUND, "尝试不存在", 404));
+        ExamAttempt attempt = lockAttempt(attemptId);
         SecurityUtils.requireOwner(attempt.getEmployeeId());
-        Exam exam = getExam(attempt.getExamId());
-        ExamResult result = resultRepository.findByExamAttemptId(attemptId).orElse(null);
-
+        ExamScores.Employee history = examScores.employee(exam.getId(), attempt.getEmployeeId());
         ExamPublishedVersion version = publishedVersionRepository.findById(attempt.getPublishedVersionId()).orElse(null);
-        Map<String, Object> dto = attemptSummaryToDto(attempt, exam, version, result, Instant.now());
+        Map<String, Object> dto = attemptSummaryToDto(attempt, exam, version, history, Instant.now(), true);
         switch (String.valueOf(dto.get("resultState"))) {
             case "locked" -> dto.put("neutralMessage", "结果锁定，异常处理中，请等待企业通知");
             case "closing" -> dto.put("neutralMessage", "考试正在收尾，正在确认平台运行状态");
@@ -886,7 +886,8 @@ public class ExamService {
             Map<String, Object> dto,
             ExamResult result,
             Map<String, Object> visibility,
-            BigDecimal passingScore
+            BigDecimal passingScore,
+            boolean includeItems
     ) {
         if (result == null || !ExamResultVisibility.flag(visibility, "summaryVisible")) {
             return;
@@ -901,7 +902,7 @@ public class ExamService {
         if (passingScore != null && ExamResultVisibility.flag(visibility, "passingScoreVisible")) {
             dto.put("passingScore", passingScore);
         }
-        boolean review = ExamResultVisibility.flag(visibility, "perItemReviewAllowed");
+        boolean review = includeItems && ExamResultVisibility.flag(visibility, "perItemReviewAllowed");
         if (!review && !ExamResultVisibility.flag(visibility, "showCorrectCount")
                 && !ExamResultVisibility.flag(visibility, "showWrongCount")) return;
         Map<String, String> stems = new HashMap<>();
@@ -948,7 +949,7 @@ public class ExamService {
         if (ExamResultVisibility.flag(visibility, "showWrongCount")) {
             dto.put("wrongCount", wrong);
         }
-        if (ExamResultVisibility.flag(visibility, "perItemReviewAllowed")) {
+        if (review) {
             dto.put("items", items);
         }
     }
@@ -1438,8 +1439,9 @@ public class ExamService {
             ExamAttempt attempt,
             Exam exam,
             ExamPublishedVersion version,
-            ExamResult result,
-            Instant now
+            ExamScores.Employee history,
+            Instant now,
+            boolean includeItems
     ) {
         Map<String, Object> dto = new HashMap<>();
         dto.put("attemptId", attempt.getId());
@@ -1466,14 +1468,20 @@ public class ExamService {
             if (attempt.isVoided() && !"cancelled".equals(lifecycle)) {
                 dto.put("employeeVisibleReason", attempt.getEmployeeVisibleReason());
             }
-            putEligibility(dto, exam, examScores.employee(exam.getId(), attempt.getEmployeeId()), versionConfig);
-            boolean available = "available".equals(resultState) && ExamScores.valid(attempt, result)
-                    && (!"ended".equals(lifecycle) || exam.getStopAttemptAt() != null);
+            putEligibility(dto, exam, history, versionConfig);
+            ExamResult result = history.result(attempt);
+            boolean available = version != null && version.getId().equals(exam.getPublishedVersionId())
+                    && "available".equals(resultState) && ExamScores.valid(attempt, result)
+                    && (!"ended".equals(lifecycle) || (exam.getStopAttemptAt() != null
+                    && "normal".equals(exam.getRunStatus()) && history.activeAttempt() == null));
             Map<String, Object> visibility = ExamResultVisibility.flags(
                     section(versionConfig, "resultPolicy"), available, lifecycle);
             dto.put("visibility", visibility);
-            putOfficialResult(dto, result, visibility, ExamScores.passingScore(versionConfig));
-            if (dto.containsKey("items") && attempt.getReviewDisclosedAt() == null
+            putOfficialResult(dto, result, visibility, ExamScores.passingScore(versionConfig), includeItems);
+            if (ExamResultVisibility.flag(visibility, "showScore") && history.officialAttempt() != null) {
+                dto.put("isOfficialAttempt", attempt.getId().equals(history.officialAttempt().getId()));
+            }
+            if (dto.get("items") instanceof List<?> items && !items.isEmpty() && attempt.getReviewDisclosedAt() == null
                     && attempt.getEmployeeId().equals(SecurityUtils.getCurrentEmployeeId())
                     && attemptRepository.markReviewDisclosed(attempt.getId(), now) == 1) {
                 auditService.log("attempt.review.disclose", "ExamAttempt", attempt.getId(), null,

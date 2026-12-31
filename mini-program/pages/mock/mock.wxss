@@ -1,8 +1,1 @@
-.picker-value {
-  display: flex;
-  align-items: center;
-}
-
-.field {
-  margin-bottom: 8rpx;
-}
+.btn-primary { margin-top: 16px; }

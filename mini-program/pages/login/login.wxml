@@ -1,94 +1,49 @@
-<view class="page login-page">
-  <view class="hero">
-    <view class="brand-mark">企</view>
-    <view class="hero-title">企业内部练习与考试</view>
-    <view class="hero-sub">使用工号登录，手机号仅用于短信找回密码</view>
+<view class="page">
+  <view class="intro">
+    <image src="/assets/book.png" class="brand-mark" aria-hidden="true"/>
+    <view class="header-title">企业内部练习与考试</view>
+    <view class="header-sub">登录后练习、模拟并查看正式考试安排</view>
   </view>
-
-  <view class="form" wx:if="{{view === 'login'}}">
-    <view class="field">
-      <text class="field-label">工号</text>
-      <input
-        class="field-input"
-        placeholder="请输入工号"
-        placeholder-class="placeholder"
-        value="{{employeeNo}}"
-        bindinput="onEmployeeNoInput"
-      />
+  <view class="card">
+    <view class="card-title">{{view === 'login' ? '工号登录' : '短信找回密码'}}</view>
+    <view wx:if="{{view !== 'login'}}" class="card-meta">
+      {{forgotStep === 'idle' ? '1 / 3　核对工号和预留手机号' : forgotStep === 'verify' ? '2 / 3　验证手机' : '3 / 3　设置新密码'}}
     </view>
     <view class="field">
-      <text class="field-label">密码</text>
-      <input
-        class="field-input"
-        placeholder="请输入密码"
-        placeholder-class="placeholder"
-        password
-        value="{{password}}"
-        bindinput="onPasswordInput"
-      />
+      <view class="field-label">工号</view>
+      <input class="field-input" placeholder="请输入工号" value="{{employeeNo}}" disabled="{{loading || forgotStep !== 'idle'}}" bindinput="onEmployeeNoInput"/>
     </view>
-    <view class="error" wx:if="{{error}}">{{error}}</view>
-    <button class="btn-primary" loading="{{loading}}" bindtap="onLogin">登录</button>
-    <button class="btn-ghost" bindtap="onShowForgot">短信找回密码</button>
-    <view class="help-text">登录账号为工号，不是手机号。找回密码将向预留手机发送验证码。</view>
-  </view>
-
-  <view class="form" wx:else>
-    <view class="field">
-      <text class="field-label">工号</text>
-      <input
-        class="field-input"
-        placeholder="请输入工号"
-        value="{{employeeNo}}"
-        bindinput="onEmployeeNoInput"
-      />
-    </view>
-    <view class="field">
-      <text class="field-label">预留手机号</text>
-      <input
-        class="field-input"
-        type="number"
-        placeholder="请输入档案手机号"
-        value="{{phone}}"
-        bindinput="onPhoneInput"
-      />
-    </view>
-    <block wx:if="{{forgotStep !== 'idle'}}">
+    <block wx:if="{{view === 'login'}}">
       <view class="field">
-        <text class="field-label">验证码</text>
-        <input
-          class="field-input"
-          type="number"
-          placeholder="6 位验证码"
-          value="{{code}}"
-          bindinput="onCodeInput"
-        />
+        <view class="field-label">密码</view>
+        <input class="field-input" password value="{{password}}" placeholder="请输入密码" confirm-type="done" disabled="{{loading}}" bindinput="onPasswordInput" bindconfirm="onLogin"/>
       </view>
+      <view class="error" wx:if="{{error}}">{{error}}</view>
+      <button class="btn-primary" loading="{{loading}}" disabled="{{loading}}" bindtap="onLogin">{{loading ? '登录中' : '登录'}}</button>
+      <button class="btn-ghost" disabled="{{loading}}" bindtap="onShowForgot">短信找回密码</button>
     </block>
-    <block wx:if="{{forgotStep === 'reset'}}">
-      <view class="field">
-        <text class="field-label">新密码</text>
-        <input
-          class="field-input"
-          password
-          placeholder="{{passwordHint}}"
-          value="{{newPassword}}"
-          bindinput="onNewPasswordInput"
-        />
+    <block wx:else>
+      <view class="field" wx:if="{{forgotStep !== 'reset'}}">
+        <view class="field-label">预留手机号</view>
+        <input class="field-input" type="number" placeholder="请输入档案手机号" disabled="{{loading || forgotStep !== 'idle'}}" value="{{phone}}" bindinput="onPhoneInput"/>
       </view>
+      <view wx:if="{{forgotStep === 'verify'}}" class="field">
+        <view class="field-label">短信验证码</view>
+        <input class="field-input" type="number" maxlength="6" placeholder="6 位验证码" disabled="{{loading}}" value="{{code}}" bindinput="onCodeInput"/>
+        <button class="text-link" disabled="{{loading || wait}}" bindtap="onSendResetSms">{{wait ? wait + ' 秒后可重新发送' : '重新发送'}}</button>
+      </view>
+      <view class="field" wx:if="{{forgotStep === 'reset'}}">
+        <view class="field-label">新密码</view>
+        <input class="field-input" password placeholder="请输入新密码" disabled="{{loading}}" value="{{newPassword}}" bindinput="onNewPasswordInput"/>
+        <view class="help-text">{{passwordHint}}</view>
+      </view>
+      <view class="error" wx:if="{{error}}">{{error}}</view>
+      <view class="success" wx:elif="{{success}}">{{success}}</view>
+      <button wx:if="{{forgotStep === 'idle'}}" class="btn-primary" loading="{{loading}}" disabled="{{loading || wait}}" bindtap="onSendResetSms">{{wait ? wait + ' 秒后可重新发送' : '发送验证码'}}</button>
+      <button wx:elif="{{forgotStep === 'verify'}}" class="btn-primary" loading="{{loading}}" disabled="{{loading}}" bindtap="onVerifyResetSms">验证并继续</button>
+      <button wx:else class="btn-primary" loading="{{loading}}" disabled="{{loading}}" bindtap="onResetPassword">重置密码</button>
+      <button class="btn-ghost" disabled="{{loading}}" bindtap="onShowLogin">返回登录</button>
     </block>
-    <view class="error" wx:if="{{error}}">{{error}}</view>
-    <view class="success" wx:if="{{success}}">{{success}}</view>
-    <button wx:if="{{forgotStep === 'idle'}}" class="btn-primary" loading="{{loading}}" bindtap="onSendResetSms">
-      发送验证码
-    </button>
-    <button wx:if="{{forgotStep === 'verify'}}" class="btn-primary" loading="{{loading}}" bindtap="onVerifyResetSms">
-      验证
-    </button>
-    <button wx:if="{{forgotStep === 'reset'}}" class="btn-primary" loading="{{loading}}" bindtap="onResetPassword">
-      重置密码
-    </button>
-    <button class="btn-ghost" bindtap="onShowLogin">返回登录</button>
-    <view class="help-text">验证码将发送至档案预留手机。提示不会说明该工号或手机号是否存在。</view>
   </view>
+  <view class="help-text">请在企业内网使用电脑参加正式考试</view>
 </view>

@@ -1,4 +1,4 @@
-const { choices } = require('../../utils/learning')
+const { request, choices, mockProgress } = require('../../utils/learning')
 const app = getApp()
 
 Page({
@@ -21,65 +21,31 @@ Page({
     this.loadData()
   },
 
-  loadData() {
-    this.setData({ loading: true, error: '' })
-    Promise.all([this.fetchBanks(), this.fetchActiveAttempt()])
-      .catch(() => {
-        this.setData({ error: '加载失败' })
-      })
-      .finally(() => {
-        this.setData({ loading: false })
-      })
+  async loadData() {
+    const load = this.currentLoad = (this.currentLoad || 0) + 1
+    this.setData({ loading: true, error: '', failed: false, activeAttempt: null, banks: [] })
+    try {
+      const activeAttempt = mockProgress(await request('/mock/attempts/active'))
+      if (load !== this.currentLoad) return
+      if (activeAttempt) return this.setData({ activeAttempt })
+      const banks = await request('/mock/banks')
+      if (load !== this.currentLoad) return
+      this.setData({ banks })
+      if (banks.length) this.chooseBank(banks.find(b => b.id === this.data.selectedBankId) || banks[0])
+    } catch (error) {
+      if (load === this.currentLoad) this.setData({ error: error.message, failed: true })
+    } finally {
+      if (load === this.currentLoad) this.setData({ loading: false })
+    }
   },
 
-  fetchBanks() {
-    return new Promise((resolve, reject) => {
-      wx.request({
-        url: `${app.globalData.apiBase}/mock/banks`,
-        header: app.authHeader(),
-        success: (res) => {
-          if (res.statusCode === 200 && Array.isArray(res.data?.data)) {
-            const banks = res.data.data
-            this.setData({
-              banks,
-              selectedBankId: banks[0]?.id || '',
-              ...choices(banks[0]?.availableCount || 0),
-              selectedBankName: banks[0]?.name || '',
-            })
-            resolve()
-          } else {
-            reject()
-          }
-        },
-        fail: reject,
-      })
-    })
-  },
-
-  fetchActiveAttempt() {
-    return new Promise((resolve, reject) => {
-      wx.request({
-        url: `${app.globalData.apiBase}/mock/attempts/active`,
-        header: app.authHeader(),
-        success: (res) => {
-          if (res.statusCode === 200 && res.data?.data?.id) {
-            this.setData({ activeAttempt: res.data.data })
-          } else {
-            this.setData({ activeAttempt: null })
-          }
-          resolve()
-        },
-        fail: reject,
-      })
-    })
+  chooseBank(bank) {
+    this.setData({ selectedBankId: bank.id, selectedBankName: bank.name,
+      bankIndex: this.data.banks.findIndex(item => item.id === bank.id), ...choices(bank.availableCount) })
   },
 
   onBankChange(e) {
-    const idx = Number(e.detail.value)
-    const bank = this.data.banks[idx]
-    if (bank) {
-      this.setData({ selectedBankId: bank.id, selectedBankName: bank.name, ...choices(bank.availableCount) })
-    }
+    this.chooseBank(this.data.banks[Number(e.detail.value)])
   },
 
   onCountChange(e) {
@@ -88,21 +54,22 @@ Page({
   },
 
   onDurationChange(e) {
-    this.setData({ durationMinutes: Number(e.detail.value) })
+    this.setData({ durationMinutes: e.detail.value, error: '' })
   },
 
   onContinue() {
     const { activeAttempt } = this.data
     if (activeAttempt?.id) {
-      wx.navigateTo({
+      wx.redirectTo({
         url: `/pages/mock-exam/mock-exam?id=${activeAttempt.id}`,
       })
     }
   },
 
   onStart() {
-    const { selectedBankId, questionCount, durationMinutes } = this.data
-    if (this.data.starting || this.data.activeAttempt || !questionCount) return
+    const { selectedBankId, questionCount } = this.data
+    const durationMinutes = Number(this.data.durationMinutes)
+    if (this.data.starting || this.data.loading || this.data.activeAttempt || !questionCount) return
     if (!Number.isInteger(durationMinutes) || durationMinutes < 10 || durationMinutes > 180) {
       this.setData({ error: '时长须为 10 至 180 分钟的整数' })
       return
@@ -111,14 +78,18 @@ Page({
       this.setData({ error: '请选择题库' })
       return
     }
+    const signature = JSON.stringify([selectedBankId, questionCount, durationMinutes])
+    if (signature !== this.signature) {
+      this.signature = signature
+      this.createKey = app.newIdempotencyKey()
+    }
     this.setData({ starting: true, error: '' })
-    wx.request({
+    app.request({
       url: `${app.globalData.apiBase}/mock/attempts`,
       method: 'POST',
       header: {
-        ...app.authHeader(),
         'Content-Type': 'application/json',
-        'Idempotency-Key': app.newIdempotencyKey(),
+        'Idempotency-Key': this.createKey,
       },
       data: {
         questionBankId: selectedBankId,
@@ -127,12 +98,13 @@ Page({
       },
       success: (res) => {
         if ((res.statusCode === 201 || res.statusCode === 200) && res.data?.data?.attemptId) {
-          wx.navigateTo({
+          this.setData({ activeAttempt: { id: res.data.data.attemptId, questionCount, durationMinutes } })
+          wx.redirectTo({
             url: `/pages/mock-exam/mock-exam?id=${res.data.data.attemptId}`,
           })
         } else if (res.statusCode === 409) {
           this.setData({ error: '已有进行中的模拟，请先继续或放弃' })
-          this.fetchActiveAttempt()
+          this.loadData()
         } else {
           this.setData({ error: res.data?.error?.message || '开始模拟失败' })
         }

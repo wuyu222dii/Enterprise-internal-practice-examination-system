@@ -1,7 +1,17 @@
 export const API_BASE =
-  import.meta.env.VITE_API_BASE || 'http://localhost:8088/api/v1'
+  import.meta.env.VITE_API_BASE || (import.meta.env.PROD ? '/api/v1' : 'http://localhost:8088/api/v1')
 const TOKEN_KEY = 'exam_token'
 const SESSION_KEY = 'exam_session'
+
+// Only resume a known route. Never interpret a return parameter as an arbitrary URL.
+export function examDestination(search: string): string {
+  const path = new URLSearchParams(search).get('next') ?? ''
+  return /^\/(?:exams\/[\w-]+|attempts\/[\w-]+(?:\/result)?)$/.test(path) ? path : '/tasks'
+}
+
+export function authRoute(page: '/login' | '/change-password', path: string): string {
+  return path === '/tasks' ? page : `${page}?next=${encodeURIComponent(path)}`
+}
 
 export interface ResponseMeta {
   serverNow: string
@@ -63,11 +73,7 @@ export async function apiFetch<T>(
     headers.set('Authorization', `Bearer ${token}`)
   }
 
-  const response = await fetch(`${API_BASE}${path}`, { ...fetchOptions, headers })
-
-  if (response.status === 401) {
-    clearAuth()
-  }
+  const response = await fetch(`${API_BASE}${path}`, { cache: 'no-store', ...fetchOptions, headers })
 
   if (!response.ok) {
     let message = `请求失败 (${response.status})`
@@ -78,6 +84,14 @@ export async function apiFetch<T>(
       code = body?.error?.code
     } catch {
       // ignore parse errors
+    }
+    if (auth && response.status === 401 && token === getToken() && code === 'AUTH_SESSION_EXPIRED') {
+      clearAuth()
+      const { pathname, search } = window.location
+      const next = pathname === '/change-password' ? examDestination(search) : pathname
+      const login = new URL(authRoute('/login', next), window.location.origin)
+      login.searchParams.set('expired', '1')
+      window.location.replace(login.href)
     }
     throw new ApiError(message, response.status, code)
   }

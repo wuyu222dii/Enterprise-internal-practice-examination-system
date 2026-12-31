@@ -1,51 +1,64 @@
-<view class="container">
-  <view class="card" wx:if="{{loading}}">加载中…</view>
-  <view class="card" wx:if="{{error}}">
-    <view class="error">{{error}}</view>
-    <button bindtap="onReload">重新加载</button>
-  </view>
-
-  <view class="card" wx:if="{{currentItem && !submitted && !loading}}">
-    <view class="header-row">
-      <text class="progress">第 {{currentIndex + 1}} / {{paper.items.length}} 题</text>
-      <text class="timer">剩余 {{remainingSeconds}}s</text>
-    </view>
-    <view class="stem">{{currentItem.stem}}</view>
-    <view class="score-hint">本题 {{currentItem.score}} 分</view>
-
-    <view>{{saveStatus}}</view>
-    <button wx:if="{{saveStatus === '保存失败'}}" bindtap="onRetry">重试保存</button>
-    <button wx:if="{{saveStatus === '版本冲突'}}" bindtap="onReload">重新加载已确认答案</button>
-    <textarea
-      disabled="{{submitting || !remainingSeconds}}"
-      wx:if="{{isEssay}}"
-      class="essay-input"
-      value="{{essayText}}"
-      placeholder="请输入解答内容"
-      maxlength="-1"
-      auto-height
-      bindinput="onEssayInput"
-    />
-
-    <block wx:else>
-      <view
-        wx:for="{{displayOptions}}"
-        wx:key="key"
-        class="option {{item.state}}"
-        data-key="{{item.key}}"
-        bindtap="onSelectOption"
-      >
-        <text class="option-key">{{item.key}}</text>
-        <text class="option-text">{{item.text}}</text>
+<view class="page answer-page">
+  <view class="stub" wx:if="{{loading}}">正在确认试卷和剩余时间…</view>
+  <view class="error" wx:elif="{{!currentItem && error}}">{{error}}<button wx:if="{{attemptId}}" bindtap="load">重新加载</button></view>
+  <block wx:elif="{{currentItem && !submitted}}">
+    <view class="question-header">
+      <view class="row">
+        <text>第 {{currentIndex + 1}} / {{paper.items.length}} 题</text>
+        <text class="timer {{remainingSeconds <= 300 ? 'danger' : ''}}">剩余 {{time}}</text>
       </view>
-    </block>
-
-    <view class="nav-row">
-      <button size="mini" disabled="{{currentIndex <= 0}}" bindtap="onPrev">上一题</button>
-      <button size="mini" disabled="{{currentIndex >= paper.items.length - 1}}" bindtap="onNext">下一题</button>
+      <view class="row">
+        <text class="save {{pendingCount ? 'danger' : ''}}">{{syncing ? '同步答案中…' : syncFailed ? '答案待核对' : pendingCount ? pendingCount + ' 题待保存' : '本题' + saveStatus}}</text>
+        <button class="text-link" bindtap="toggleCard">{{cardOpen ? '返回本题' : '答题卡'}} {{cardOpen ? '↑' : '↓'}}</button>
+      </view>
+      <view class="error" wx:if="{{!remainingSeconds}}">时间已到，正在等待系统确认提交。</view>
     </view>
-
-    <button class="btn-primary submit-btn" loading="{{submitting}}" disabled="{{submitting || !remainingSeconds}}" bindtap="onSubmitExam">交卷</button>
-    <button class="btn-danger" loading="{{submitting}}" disabled="{{submitting || !remainingSeconds}}" bindtap="onAbandon">放弃模拟</button>
-  </view>
+    <view class="error" wx:if="{{syncFailed}}">无法确认最新作答，请保留本页。<button bindtap="syncTiming">重新同步</button></view>
+    <view class="error" wx:if="{{error}}">{{error}}</view>
+    <view class="error" wx:if="{{conflictMessage}}">{{conflictMessage}}</view>
+    <view class="error" wx:if="{{pendingError}}">{{pendingError}}</view>
+    <view class="card" wx:if="{{cardOpen}}">
+      <view class="card-title">答题卡</view>
+      <view class="card-meta">已答 {{paper.items.length - unanswered}} · 未答 {{unanswered}} · 待保存 {{pendingCount}}</view>
+      <view class="sheet">
+        <button wx:for="{{cells}}" wx:key="index" data-index="{{index}}" bindtap="jump"
+          class="cell {{item.answered ? 'answered' : ''}} {{item.pending ? 'pending' : ''}} {{index === currentIndex ? 'current' : ''}}">
+          <text>{{index + 1}}<text class="state" wx:if="{{index === currentIndex}}"> 当前</text></text>
+          <text class="state">{{item.status}}</text>
+        </button>
+      </view>
+    </view>
+    <block wx:else>
+      <view class="row notice" wx:if="{{pendingCount && !syncing && !syncFailed}}">
+        <text>本题{{saveStatus}}</text>
+        <button wx:if="{{saveStatus === '保存失败'}}" disabled="{{syncing || syncFailed || submitting || !remainingSeconds}}" bindtap="onRetry">重试保存</button>
+        <button wx:if="{{saveStatus === '版本冲突'}}" disabled="{{submitting}}" bindtap="onReload">加载已确认答案</button>
+      </view>
+      <view class="card">
+      <view class="row">
+        <text class="tag">{{currentItem.type === 'multipleChoice' ? '多选题' : currentItem.type === 'trueFalse' ? '判断题' : isEssay ? '解答题' : '单选题'}}</text>
+        <text class="card-meta">本题 {{currentItem.score}} 分</text>
+      </view>
+      <view class="stem">{{currentItem.stem}}</view>
+      <textarea wx:if="{{isEssay}}" class="essay-input" value="{{essayText}}" placeholder="请输入解答内容"
+        maxlength="-1" auto-height disabled="{{syncing || syncFailed || submitting || !remainingSeconds || saveStatus === '版本冲突'}}" bindinput="onEssayInput"/>
+      <block wx:else>
+        <view wx:for="{{displayOptions}}" wx:key="key" class="option {{item.state}}" data-key="{{item.key}}"
+          aria-role="button" bindtap="onSelectOption">
+          <text class="option-key">{{item.key}}</text>
+          <text class="option-text">{{item.text}}</text>
+          <text wx:if="{{item.state === 'selected'}}" class="mark">已选</text>
+        </view>
+      </block>
+    </view>
+    </block>
+    <button class="btn-ghost danger" disabled="{{syncing || syncFailed || submitting || !remainingSeconds}}" bindtap="onAbandon">放弃模拟</button>
+    <view class="dock">
+      <view class="row">
+        <button disabled="{{currentIndex <= 0 || submitting}}" bindtap="onPrev">上一题</button>
+        <button disabled="{{currentIndex >= paper.items.length - 1 || submitting}}" bindtap="onNext">下一题</button>
+        <button class="btn-primary" loading="{{submitting}}" disabled="{{syncing || syncFailed || submitting || !remainingSeconds}}" bindtap="onSubmitExam">交卷</button>
+      </view>
+    </view>
+  </block>
 </view>

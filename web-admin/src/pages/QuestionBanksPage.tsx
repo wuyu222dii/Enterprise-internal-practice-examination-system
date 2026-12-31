@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { usePageLoad } from '../usePageLoad'
+import { confirmAction } from '../confirmAction'
+import { useCallback, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { apiFetch } from '../api/client'
 
@@ -13,30 +15,24 @@ interface QuestionBankDto {
 
 export default function QuestionBanksPage() {
   const [banks, setBanks] = useState<QuestionBankDto[]>([])
-  const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [filter, setFilter] = useState('')
   const [name, setName] = useState('')
   const [practiceEnabled, setPracticeEnabled] = useState(true)
   const [mockEnabled, setMockEnabled] = useState(true)
   const [submitting, setSubmitting] = useState(false)
   const [updatingId, setUpdatingId] = useState('')
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError('')
+  const read = useCallback(async (signal: AbortSignal) => {
     try {
-      const { data } = await apiFetch<QuestionBankDto[]>('/question-banks')
-      setBanks(data)
+      const { data } = await apiFetch<QuestionBankDto[]>('/question-banks', { signal })
+      if (!signal.aborted) setBanks(data)
     } catch (err) {
-      setError(err instanceof Error ? err.message : '加载失败')
-    } finally {
-      setLoading(false)
+      if (!signal.aborted) setError(err instanceof Error ? err.message : '加载失败')
     }
   }, [])
 
-  useEffect(() => {
-    load()
-  }, [load])
+  const { loading, reload } = usePageLoad(read)
 
   async function handleCreate(e: FormEvent) {
     e.preventDefault()
@@ -48,7 +44,7 @@ export default function QuestionBanksPage() {
         body: JSON.stringify({ name, practiceEnabled, mockEnabled }),
       })
       setName('')
-      await load()
+      await reload()
     } catch (err) {
       setError(err instanceof Error ? err.message : '创建失败')
     } finally {
@@ -57,6 +53,8 @@ export default function QuestionBanksPage() {
   }
 
   async function patchBank(id: string, body: Record<string, unknown>) {
+    if (updatingId) return
+    if (body.status === 'disabled' && !await confirmAction('停用「' + banks.find(item => item.id === id)?.name + '」后，不再用于新的练习和模拟。已发布试卷保持不变。', '停用题库')) return
     setUpdatingId(id)
     setError('')
     try {
@@ -64,7 +62,7 @@ export default function QuestionBanksPage() {
         method: 'PATCH',
         body: JSON.stringify(body),
       })
-      await load()
+      await reload()
     } catch (err) {
       setError(err instanceof Error ? err.message : '更新失败')
     } finally {
@@ -72,14 +70,15 @@ export default function QuestionBanksPage() {
     }
   }
 
+  const shown = banks.filter(bank => bank.name.toLowerCase().includes(filter.trim().toLowerCase()))
   return (
     <div className="page">
       <header className="page-header">
         <h1>题库管理</h1>
-        <p className="page-desc">AD-05 题库列表、创建与练习/模拟开关</p>
+        <p className="page-desc">点击题库名称管理试题。练习与模拟分别开放，停用后保留已发布试卷。</p>
       </header>
 
-      {error && <p className="form-error">{error}</p>}
+      {error && <p className="form-error" role="alert">{error}</p>}
 
       <section className="card">
         <h2>新建题库</h2>
@@ -117,7 +116,11 @@ export default function QuestionBanksPage() {
       </section>
 
       <section className="card">
-        <h2>题库列表</h2>
+        <div className="filter-box">
+          <h2>题库列表 <small>共 {shown.length} 个</small></h2>
+          <input type="search" aria-label="搜索题库" value={filter} onChange={e => setFilter(e.target.value)} placeholder="搜索题库名称" />
+          {error && <button onClick={() => { setError(''); void reload() }}>重试加载</button>}
+        </div>
         {loading ? (
           <p>加载中…</p>
         ) : (
@@ -132,16 +135,16 @@ export default function QuestionBanksPage() {
               </tr>
             </thead>
             <tbody>
-              {banks.map((b) => (
+              {shown.map((b) => (
                 <tr key={b.id}>
-                  <td>{b.name}</td>
-                  <td>{b.status === 'active' ? '启用' : '停用'}</td>
+                  <td><Link to={'/question-banks/' + b.id + '/questions'}>{b.name}</Link></td>
+                  <td><span className={b.status === 'active' ? 'badge ok' : 'badge'}>{b.status === 'active' ? '启用' : '停用'}</span></td>
                   <td>
                     <label className="checkbox-label">
                       <input
                         type="checkbox"
-                        checked={b.practiceEnabled}
-                        disabled={updatingId === b.id}
+                        role="switch" aria-label={b.name + '开放练习'} checked={b.practiceEnabled}
+                        disabled={!!updatingId}
                         onChange={(e) => patchBank(b.id, { practiceEnabled: e.target.checked })}
                       />
                       {b.practiceEnabled ? '开' : '关'}
@@ -151,8 +154,8 @@ export default function QuestionBanksPage() {
                     <label className="checkbox-label">
                       <input
                         type="checkbox"
-                        checked={b.mockEnabled}
-                        disabled={updatingId === b.id}
+                        role="switch" aria-label={b.name + '开放模拟'} checked={b.mockEnabled}
+                        disabled={!!updatingId}
                         onChange={(e) => patchBank(b.id, { mockEnabled: e.target.checked })}
                       />
                       {b.mockEnabled ? '开' : '关'}
@@ -165,8 +168,8 @@ export default function QuestionBanksPage() {
                     {' · '}
                     <button
                       type="button"
-                      className="btn-text"
-                      disabled={updatingId === b.id}
+                      className={b.status === 'active' ? 'btn-text danger' : 'btn-text'}
+                      disabled={!!updatingId}
                       onClick={() =>
                         patchBank(b.id, {
                           status: b.status === 'active' ? 'disabled' : 'active',
@@ -178,9 +181,9 @@ export default function QuestionBanksPage() {
                   </td>
                 </tr>
               ))}
-              {banks.length === 0 && (
+              {shown.length === 0 && (
                 <tr>
-                  <td colSpan={5}>暂无题库</td>
+                  <td colSpan={5}>{error ? '列表加载失败' : filter ? '暂无匹配题库' : '暂无题库'}</td>
                 </tr>
               )}
             </tbody>

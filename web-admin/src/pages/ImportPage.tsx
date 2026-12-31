@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
-import { useSearchParams } from 'react-router-dom'
-import { API_BASE, apiDownload, apiFetch, getToken } from '../api/client'
+import { Link, useSearchParams } from 'react-router-dom'
+import { apiDownload, apiFetch } from '../api/client'
 
 interface QuestionBankDto {
   id: string
@@ -80,12 +80,18 @@ const PAGE_SIZE = 20
 
 export default function ImportPage() {
   const [searchParams] = useSearchParams()
+  const taskId = searchParams.get('taskId')
+  const bankId = searchParams.get('bankId') ?? ''
+  return <ImportForm key={taskId ? `task:${taskId}` : `bank:${bankId}`} taskId={taskId} initialBankId={bankId} />
+}
+
+function ImportForm({ taskId, initialBankId }: { taskId: string | null; initialBankId: string }) {
   const [banks, setBanks] = useState<QuestionBankDto[]>([])
-  const [bankId, setBankId] = useState(searchParams.get('bankId') ?? '')
+  const [bankId, setBankId] = useState(initialBankId)
   const [file, setFile] = useState<File | null>(null)
   const [task, setTask] = useState<ImportTaskDto | null>(null)
   const [preview, setPreview] = useState<ImportPreview | null>(null)
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(Boolean(taskId))
   const [error, setError] = useState('')
   const [confirming, setConfirming] = useState(false)
   const [confirmed, setConfirmed] = useState(false)
@@ -96,11 +102,12 @@ export default function ImportPage() {
   useEffect(() => {
     apiFetch<QuestionBankDto[]>('/question-banks')
       .then(({ data }) => setBanks(data))
-      .catch(() => {})
+      .catch(() => setError('题库加载失败，请重试。'))
   }, [])
 
-  const loadPreview = useCallback(async (taskId: string) => {
-    const { data } = await apiFetch<ImportPreview>(`/import/tasks/${taskId}/preview`)
+  const loadPreview = useCallback(async (taskId: string, signal?: AbortSignal) => {
+    const { data } = await apiFetch<ImportPreview>(`/import/tasks/${taskId}/preview`, {signal})
+    if (signal?.aborted) return
     setPreview(data)
     const pendingCats = data.pendingHierarchy?.categories ?? []
     const pendingKps = data.pendingHierarchy?.knowledgePoints ?? []
@@ -110,18 +117,20 @@ export default function ImportPage() {
   }, [])
 
   useEffect(() => {
-    const taskId = searchParams.get('taskId')
     if (!taskId) return
-    setLoading(true)
-    apiFetch<ImportTaskDto>(`/import/tasks/${taskId}`)
+    const controller = new AbortController()
+    const { signal } = controller
+    apiFetch<ImportTaskDto>(`/import/tasks/${taskId}`, { signal })
       .then(async ({ data }) => {
+        if (signal.aborted) return
         setTask(data)
         setBankId(data.questionBankId)
-        await loadPreview(data.id)
+        await loadPreview(data.id, signal)
       })
-      .catch((err) => setError(err instanceof Error ? err.message : '加载任务失败'))
-      .finally(() => setLoading(false))
-  }, [searchParams, loadPreview])
+      .catch(err => { if (!signal.aborted) setError(err instanceof Error ? err.message : '加载任务失败') })
+      .finally(() => { if (!signal.aborted) setLoading(false) })
+    return () => controller.abort()
+  }, [taskId, loadPreview])
 
   const totalCount = preview
     ? (preview.totalCount ?? preview.importableCount + preview.errorCount)
@@ -149,18 +158,7 @@ export default function ImportPage() {
       const formData = new FormData()
       formData.append('file', file)
       formData.append('questionBankId', bankId)
-      const token = getToken()
-      const response = await fetch(`${API_BASE}/import/tasks`, {
-        method: 'POST',
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-        body: formData,
-      })
-      if (!response.ok) {
-        const body = await response.json().catch(() => ({}))
-        throw new Error(body?.error?.message ?? `上传失败 (${response.status})`)
-      }
-      const json = await response.json()
-      const created = json.data as ImportTaskDto
+      const { data: created } = await apiFetch<ImportTaskDto>('/import/tasks', { method: 'POST', body: formData })
       setTask(created)
       await loadPreview(created.id)
     } catch (err) {
@@ -171,7 +169,7 @@ export default function ImportPage() {
   }
 
   async function handleConfirm() {
-    if (!task || !preview?.confirmToken) return
+    if (!task || !preview?.confirmToken || confirming || loading || !canConfirm) return
     const pendingCats = preview.pendingHierarchy?.categories ?? []
     const pendingKps = preview.pendingHierarchy?.knowledgePoints ?? []
     if ((pendingCats.length > 0 || pendingKps.length > 0) && !hierarchyConfirmed) {
@@ -240,6 +238,7 @@ export default function ImportPage() {
   const canConfirm = Boolean(
     preview
       && preview.importableCount > 0
+      && task?.id === preview.taskId
       && !confirmed
       && task?.status === 'preview_ready'
       && preview.confirmToken,
@@ -251,12 +250,21 @@ export default function ImportPage() {
     <div className="page">
       <header className="page-header">
         <h1>题目导入</h1>
-        <p className="page-desc">AD-08/09 Excel 上传、预览与确认导入</p>
+        <p className="page-desc">上传 Excel 后先检查校验结果，确认后才写入题库。</p>
+        <div className="page-actions"><Link to="/import/tasks">查看导入任务 →</Link></div>
       </header>
 
-      {error && <p className="form-error">{error}</p>}
+      {error && <p className="form-error" role="alert">{error}</p>}
 
       <section className="card">
+        <ol className="step-track" aria-label="导入进度">
+          {['上传 Excel', '校验预览', '确认导入'].map((text, index) => {
+            const progress = task?.status === 'completed' ? 3 : confirming ? 2 : preview || task ? 1 : 0
+            return <li key={text} aria-current={index === progress ? 'step' : undefined} className={index === progress ? 'current' : index < progress ? 'done' : undefined}>
+              <b>{index < progress ? '✓' : index + 1}</b>{text}
+            </li>
+          })}
+        </ol>
         <h2>上传 Excel</h2>
         <p className="page-desc">
           使用标准 .xlsx 模板，最多 1,000 行、10 MB，兼容历史九列模板。请保留表头顺序，不要插入公式、宏或外部链接。
@@ -296,9 +304,15 @@ export default function ImportPage() {
         </form>
       </section>
 
+      {task && !preview && !loading && (
+        <p className="locked-banner">任务 {task.id} 已保留。<Link to="/import/tasks">返回任务列表继续处理</Link></p>
+      )}
       {preview && (
         <section className="card">
-          <h2>校验预览</h2>
+          <h2>校验预览 <small>{statusLabel}</small></h2>
+          {preview.errorCount > 0 && <p className="locked-banner">
+            发现 {preview.errorCount} 条不可导入记录。<a href="#rejected-rows">定位问题行</a>
+          </p>}
           <p>
             总数 {totalCount} = 可导入 {preview.importableCount} + 不可导入 {preview.errorCount}
             {task && ` · 任务 ${task.id} · 状态 ${statusLabel}`}
@@ -307,7 +321,7 @@ export default function ImportPage() {
           <p>
             待建分类 {preview.pendingHierarchy?.categories?.length ?? 0} 个，待建知识点 {preview.pendingHierarchy?.knowledgePoints?.length ?? 0} 个。
             {task?.status === 'completed' && `本次已导入 ${task.importedCount} 题。`}
-            {task?.fileAvailable === false && '文件和错误报告已清理，保留任务摘要。'}
+            {task?.fileAvailable === false && '文件和错误报告已清理，保留任务摘要。如需导入，请重新上传。'}
           </p>
           {preview.errorCount > 0 && task?.fileAvailable && (
             <p>
@@ -379,7 +393,7 @@ export default function ImportPage() {
 
           {errorRows.length > 0 && (
             <>
-              <h3>不可导入行</h3>
+              <h3 id="rejected-rows" tabIndex={-1}>不可导入行</h3>
               <table className="data-table">
                 <thead>
                   <tr>
@@ -396,7 +410,7 @@ export default function ImportPage() {
                     <tr key={`${row.sheetName ?? ''}-${row.rowNum}-${row.message}`}>
                       <td>{row.sheetName ?? '—'}</td>
                       <td>{row.rowNum}</td>
-                      <td>{row.errorType ?? 'validation'}</td>
+                      <td>{row.errorType === 'duplicate' ? '重复' : row.errorType === 'conflict' ? '答案冲突' : '校验错误'}</td>
                       <td>{row.field ?? '—'}</td>
                       <td>{row.stemSummary ?? '—'}</td>
                       <td>{row.message}</td>
@@ -472,7 +486,7 @@ export default function ImportPage() {
             </div>
           )}
 
-          {confirmed && <p className="form-success">导入完成</p>}
+          {confirmed && <p className="form-success" role="status">导入完成</p>}
         </section>
       )}
     </div>

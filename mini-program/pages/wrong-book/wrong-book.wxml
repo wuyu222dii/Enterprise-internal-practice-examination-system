@@ -1,34 +1,39 @@
 <view class="page">
-  <view class="header">
-    <view class="header-title">{{history ? '错题历史' : '待练错题'}}</view>
-    <view class="header-sub">{{history ? '全部题库' : selected.name}} · 共 {{total}} 题</view>
+  <view class="segments">
+    <button class="{{!history ? 'active' : ''}}" disabled="{{starting || loading}}" data-tab="pending" bindtap="onToggleHistory">待练错题</button>
+    <button class="{{history ? 'active' : ''}}" disabled="{{starting || loading}}" data-tab="history" bindtap="onToggleHistory">历史记录</button>
   </view>
-  <view class="body">
-    <view wx:if="{{loading}}" class="stub">加载中…</view>
-    <view wx:if="{{error}}" class="error">{{error}}</view>
-    <button class="btn-ghost" disabled="{{loading}}" bindtap="onToggleHistory">{{history ? '返回待练错题' : '查看错题历史'}}</button>
-    <view class="card" wx:if="{{!history}}">
-      <picker wx:if="{{banks.length}}" disabled="{{loading}}" range="{{banks}}" range-key="name" bindchange="onBankChange">
-        <view class="field-input picker-value">题库 · {{selected.name}}</view>
+  <view wx:if="{{error}}" class="error">{{error}}<button bindtap="onShow">重新加载</button></view>
+  <view wx:if="{{history}}" class="notice">汇总全部题库的历史错题，仅供查看。</view>
+  <view class="card" wx:elif="{{banks.length}}">
+    <view class="field-label">题库</view>
+    <picker disabled="{{loading || starting}}" range="{{banks}}" value="{{bankIndex}}" range-key="name" bindchange="onBankChange">
+      <view class="field-input picker-value">{{selected.name}}</view>
+    </picker>
+    <block wx:if="{{activeSession}}">
+      <view class="card-meta">请先完成或结束原练习，再重做错题。</view>
+      <button class="btn-primary" bindtap="onContinue">继续原练习</button>
+      <button class="btn-ghost danger" bindtap="onEnd">结束原练习</button>
+    </block>
+    <block wx:elif="{{questionCount}}">
+      <view class="field-label quantity">重做题量</view>
+      <picker disabled="{{loading || starting}}" range="{{countLabels}}" value="{{countIndex}}" bindchange="onCountChange">
+        <view class="field-input picker-value">{{countLabels[countIndex]}}</view>
       </picker>
-      <block wx:if="{{activeSession}}">
-        <button class="btn-primary" bindtap="onContinue">继续原练习</button>
-        <button class="btn-ghost" bindtap="onEnd">结束原练习</button>
-      </block>
-      <block wx:elif="{{questionCount}}">
-        <picker disabled="{{loading}}" range="{{countLabels}}" value="{{countIndex}}" bindchange="onCountChange">
-          <view class="field-input picker-value">题量 · {{countLabels[countIndex]}}</view>
-        </picker>
-        <button class="btn-primary" loading="{{starting}}" disabled="{{loading || starting}}" bindtap="onStart">开始错题练习</button>
-      </block>
-    </view>
-    <view wx:if="{{!loading && !entries.length}}" class="stub">{{history ? '暂无错题记录' : '当前没有可练错题，停用题仍保留在历史中'}}</view>
-    <view wx:for="{{entries}}" wx:key="id" class="card">
-      <view class="card-title">{{item.stem}}</view>
-      <view class="card-meta">累计答错 {{item.wrongCount}} 次 · {{item.disabled ? '题目已停用' : item.status === 'pending' ? '待练' : '已移出'}}</view>
-      <view class="card-meta">最近答错 {{item.lastWrongAt}}</view>
-    </view>
-    <button wx:if="{{entries.length < total}}" disabled="{{loading}}" bindtap="onMore">加载更多</button>
-    <navigator url="/pages/home/home" open-type="switchTab" class="back-link">返回练习</navigator>
+      <button class="btn-primary" loading="{{starting}}" disabled="{{loading || starting}}" bindtap="onStart">开始错题练习</button>
+    </block>
   </view>
+  <view class="stub" wx:if="{{!loading && !error && !entries.length}}">{{history ? '暂无错题记录' : '暂无待练错题。练习中答错的题目会收录在这里。'}}</view>
+  <view class="row summary" wx:if="{{entries.length}}"><text>共 {{total}} 题</text><text>企业时区 {{zone}}</text></view>
+  <view wx:for="{{entries}}" wx:key="id" class="card">
+    <view class="row">
+      <text class="tag {{item.disabled || item.status !== 'pending' ? '' : 'warn'}}">{{item.disabled ? '题目已停用' : item.status === 'pending' ? '待练' : '已移出'}}</text>
+      <text class="card-meta">累计答错 {{item.wrongCount}} 次</text>
+    </view>
+    <view class="stem">{{item.stem}}</view>
+    <view class="card-meta">最近答错 {{item.time}}</view>
+  </view>
+  <view wx:if="{{loading}}" class="stub">正在读取错题…</view>
+  <button wx:elif="{{entries.length < total}}" bindtap="onMore">加载更多</button>
+  <navigator url="/pages/practice/practice" open-type="switchTab" class="back-link">返回学习</navigator>
 </view>

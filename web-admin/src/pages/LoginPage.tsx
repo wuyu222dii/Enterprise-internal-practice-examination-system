@@ -1,6 +1,8 @@
-import { useState, type FormEvent } from 'react'
+import LoginFrame from '../layout/LoginFrame'
+import { adminHome } from '../layout/navigation'
+import { useEffect, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { apiFetch, setAuth } from '../api/client'
+import { apiFetch, logout, setAuth } from '../api/client'
 import { PASSWORD_POLICY_HINT, validatePasswordPolicy } from '../passwordPolicy'
 
 interface SessionDto {
@@ -36,7 +38,13 @@ export default function LoginPage() {
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [verificationToken, setVerificationToken] = useState('')
-  const [error, setError] = useState('')
+  const [error, setError] = useState(() => new URLSearchParams(window.location.search).has('expired') ? '登录已过期，请重新登录。' : '')
+  const [cooldown, setCooldown] = useState(0)
+  useEffect(() => {
+    if (!cooldown) return
+    const timer = window.setTimeout(() => setCooldown(cooldown - 1), 1000)
+    return () => clearTimeout(timer)
+  }, [cooldown])
   const [success, setSuccess] = useState('')
   const [loading, setLoading] = useState(false)
   const [sendingSms, setSendingSms] = useState(false)
@@ -54,6 +62,7 @@ export default function LoginPage() {
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
+    logout()
     setError('')
     setLoading(true)
     try {
@@ -73,7 +82,7 @@ export default function LoginPage() {
       if (data.session.mustChangePassword) {
         navigate('/change-password', { replace: true })
       } else {
-        navigate('/departments', { replace: true })
+        navigate(adminHome(), { replace: true })
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : '登录失败')
@@ -83,6 +92,7 @@ export default function LoginPage() {
   }
 
   async function handleSendSms() {
+    if (sendingSms || cooldown) return
     if (!/^[0-9]{11}$/.test(phone.trim())) {
       setError('请填写 11 位档案手机号')
       return
@@ -95,6 +105,8 @@ export default function LoginPage() {
         auth: false,
         body: JSON.stringify({ phone: phone.trim(), purpose: 'resetPassword' }),
       })
+      setSmsCode('')
+      setCooldown(60)
       setSuccess('若号码已登记，请留意查收短信。')
       setResetStep('verify')
     } catch (err) {
@@ -173,10 +185,14 @@ export default function LoginPage() {
 
   if (mode === 'reset') {
     return (
-      <div className="login-page">
-        <div className="login-card">
+      <LoginFrame>
           <h1>重置密码</h1>
           <p className="login-subtitle">通过档案手机号短信验证后重置</p>
+          <ol className="login-progress">
+            <li aria-current={resetStep === 'phone' ? 'step' : undefined}>1　手机号</li>
+            <li aria-current={resetStep === 'verify' ? 'step' : undefined}>2　验证码</li>
+            <li aria-current={resetStep === 'password' ? 'step' : undefined}>3　新密码</li>
+          </ol>
           <p className="login-hint">验证码 5 分钟内有效，每分钟限发 1 次，每日最多 5 次。</p>
           {resetStep === 'phone' && (
             <form onSubmit={(e) => { e.preventDefault(); void handleSendSms() }}>
@@ -184,23 +200,26 @@ export default function LoginPage() {
                 手机号
                 <input type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} required autoComplete="tel" />
               </label>
-              {error && <p className="form-error">{error}</p>}
-              {success && <p className="form-success">{success}</p>}
-              <button type="submit" className="btn-primary" disabled={sendingSms}>
-                {sendingSms ? '发送中…' : '发送验证码'}
+              {error && <p className="form-error" role="alert">{error}</p>}
+              {success && <p className="form-success" role="status">{success}</p>}
+              <button type="submit" className="btn-primary" disabled={sendingSms || cooldown > 0}>
+                {sendingSms ? '发送中…' : cooldown ? cooldown + ' 秒后可重发' : '发送验证码'}
               </button>
             </form>
           )}
           {resetStep === 'verify' && (
             <form onSubmit={(e) => void handleVerifySms(e)}>
-              <p className="login-hint">请核对手机号 {phone.slice(0, 3)}****{phone.slice(-4)}</p>
+              <p className="login-hint" role="status">{success}请核对手机号 {phone.slice(0, 3)}****{phone.slice(-4)}</p>
               <label>
                 验证码
-                <input value={smsCode} onChange={(e) => setSmsCode(e.target.value)} required inputMode="numeric" />
+                <input value={smsCode} onChange={(e) => setSmsCode(e.target.value)} required inputMode="numeric" autoComplete="one-time-code" maxLength={6} />
               </label>
-              {error && <p className="form-error">{error}</p>}
-              <button type="submit" className="btn-primary" disabled={loading}>
+              {error && <p className="form-error" role="alert">{error}</p>}
+              <button type="submit" className="btn-primary" disabled={loading || sendingSms}>
                 {loading ? '验证中…' : '验证'}
+              </button>
+              <button type="button" disabled={loading || sendingSms || cooldown > 0} onClick={handleSendSms}>
+                {cooldown ? cooldown + ' 秒后可重发' : sendingSms ? '正在重发…' : '重发验证码'}
               </button>
             </form>
           )}
@@ -219,26 +238,23 @@ export default function LoginPage() {
                 确认新密码
                 <input type="password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} required minLength={8} maxLength={64} />
               </label>
-              {error && <p className="form-error">{error}</p>}
+              {error && <p className="form-error" role="alert">{error}</p>}
               <button type="submit" className="btn-primary" disabled={loading}>
                 {loading ? '提交中…' : '重置密码'}
               </button>
             </form>
           )}
-          <button type="button" className="btn-text btn-block" onClick={() => { resetForgotForm(); setMode('login') }}>
+          <button type="button" className="btn-text btn-block" disabled={loading || sendingSms} onClick={() => { resetForgotForm(); setMode('login') }}>
             返回登录
           </button>
-        </div>
-      </div>
+        </LoginFrame>
     )
   }
 
   return (
-    <div className="login-page">
-      <div className="login-card">
+    <LoginFrame>
         <h1>管理后台</h1>
-        <p className="login-subtitle">AD-01 管理员登录</p>
-        <p className="login-hint">请使用企业工号登录，首次登录后需修改临时密码。</p>
+        <p className="login-subtitle">输入工号和密码，进入管理工作区。</p>
         <form onSubmit={(e) => void handleSubmit(e)}>
           <label>
             员工号
@@ -262,16 +278,15 @@ export default function LoginPage() {
               autoComplete="current-password"
             />
           </label>
-          {error && <p className="form-error">{error}</p>}
-          {success && <p className="form-success">{success}</p>}
+          {error && <p className="form-error" role="alert">{error}</p>}
+          {success && <p className="form-success" role="status">{success}</p>}
           <button type="submit" className="btn-primary" disabled={loading}>
             {loading ? '登录中…' : '登录'}
           </button>
         </form>
-        <button type="button" className="btn-text btn-block" onClick={() => { resetForgotForm(); setMode('reset') }}>
+        <button type="button" className="btn-text btn-block" disabled={loading || sendingSms} onClick={() => { resetForgotForm(); setMode('reset') }}>
           忘记密码？
         </button>
-      </div>
-    </div>
-  )
+      </LoginFrame>
+    )
 }

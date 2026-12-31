@@ -7,13 +7,13 @@ async function login(page: Page) {
   await page.getByPlaceholder('请输入员工号').fill('ADMIN001')
   await page.getByPlaceholder('请输入密码').fill(password)
   await page.getByRole('button', { name: '登录' }).click()
-  await expect(page).toHaveURL(/change-password|departments/, { timeout: 15_000 })
+  await expect(page).toHaveURL(/change-password|employees/, { timeout: 15_000 })
 }
 
 // Both tests use the same disposable admin. Check login before changing the initial password.
 test.skip(!process.env.E2E_WITH_BACKEND, 'Set E2E_WITH_BACKEND=1 and start an isolated backend')
 
-test('login with backend redirects to departments', async ({ page }) => {
+test('login with backend redirects to employees', async ({ page }) => {
   await login(page)
 })
 
@@ -24,7 +24,7 @@ test('admin login then import, wizard and monitor', async ({ page }) => {
     await page.getByLabel('新密码', { exact: true }).fill('Admin@12345')
     await page.getByLabel('确认新密码').fill('Admin@12345')
     await page.getByRole('button', { name: '确认修改' }).click()
-    await expect(page).toHaveURL(/departments/, { timeout: 15_000 })
+    await expect(page).toHaveURL(/employees/, { timeout: 15_000 })
   }
 
   await page.getByRole('link', { name: '题目导入' }).click()

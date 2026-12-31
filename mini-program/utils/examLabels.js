@@ -50,13 +50,13 @@ function examStatusHint(exam) {
     return '考试已暂停，请等待管理员确认后再作答'
   }
   if (exam?.activeAttemptId) {
-    return exam.attemptStatus === 'submitting' ? '交卷处理中' : '请在电脑端继续原卷，不会重复扣除次数'
+    return exam.attemptStatus === 'submitting' ? '交卷处理中' : '请在企业内网电脑上继续原卷，不会重复扣除次数'
   }
   if (exam?.lifecycle === 'closing') {
     return '考试正在收尾，正在确认平台运行状态'
   }
   if (exam?.canStartNewAttempt && exam.remainingAttempts > 0) {
-    return `可在电脑端开卷，剩余 ${exam.remainingAttempts} 次`
+    return `可在企业内网电脑上开卷，剩余 ${exam.remainingAttempts} 次`
   }
   if (exam?.lifecycle === 'ended' || exam?.lifecycle === 'openForAttempt') {
     return '本场已无后续参加机会'
@@ -79,7 +79,7 @@ function examResultView(data) {
     notice = '考试正在收尾，成绩暂不披露'
   } else if (data.resultState === 'available' && data.attemptStatus === 'completed' && visibility.summaryVisible) {
     if (visibility.showScore && data.totalScore != null) {
-      parts.push(`本次得分 ${data.totalScore}/${data.maxScore}`)
+      parts.push(`${data.isOfficialAttempt ? '官方成绩' : '本次得分'} ${data.totalScore}/${data.maxScore}`)
     }
     if (visibility.passConclusionVisible && data.passed != null) {
       parts.push(data.passed ? '通过' : '未通过')
@@ -91,12 +91,47 @@ function examResultView(data) {
     notice = '成绩尚未公开'
   }
   const canReview = !notice && data.attemptStatus === 'completed' && data.resultState === 'available' && data.lifecycle === 'ended'
-    && data.canStartNewAttempt === false && visibility.summaryVisible && visibility.perItemReviewAllowed
+    && data.runStatus === 'normal' && !data.activeAttemptId && data.canStartNewAttempt === false && visibility.summaryVisible && visibility.perItemReviewAllowed
     && (visibility.showAnswers || visibility.showExplanation)
   return { notice, summary: parts.join(' · '), canReview: !!canReview }
 }
 
+function taskSummary(exam) {
+  const { formatEnterpriseTime } = require('./formatTime')
+  const upcoming = exam.lifecycle === 'notStarted'
+  const cancelled = exam.lifecycle === 'cancelled'
+  const status = cancelled ? '已取消'
+    : exam.resultLocked ? '结果锁定'
+    : exam.runStatus === 'paused' ? '已暂停'
+    : exam.attemptStatus === 'submitting' ? '交卷处理中'
+    : exam.activeAttemptId ? '作答中'
+    : exam.canStartNewAttempt && exam.remainingAttempts > 0 ? (exam.latestAttemptId ? '可重考' : '可开卷')
+    : exam.lifecycle === 'openForAttempt' ? '不可新开卷'
+    : lifecycleLabel(exam.lifecycle)
+  const time = formatEnterpriseTime(upcoming ? exam.openStartAt : exam.stopAttemptAt, false)
+  return {
+    id: exam.id || exam.examId, title: exam.title, status, cancelled,
+    examCode: !cancelled && exam.examCode || '',
+    domain: examDomain(exam),
+    statusHint: examStatusHint(exam),
+    timeLabel: time && !cancelled ? (upcoming ? '开始 ' : '停止开卷 ') + time : '',
+    tone: ['可开卷', '可重考', '作答中'].includes(status) ? 'good'
+      : ['已暂停', '结果锁定', '已取消'].includes(status) ? 'warn' : '',
+  }
+}
+
+function copyExam(value, label) {
+  if (!value) return
+  wx.setClipboardData({
+    data: String(value),
+    success: () => wx.showToast({ title: label + '已复制', icon: 'none' }),
+    fail: () => wx.showToast({ title: '复制失败，请重试或长按文本复制', icon: 'none' }),
+  })
+}
+
 module.exports = {
+  taskSummary,
+  copyExam,
   lifecycleLabel,
   examDomain,
   examStatusLine,

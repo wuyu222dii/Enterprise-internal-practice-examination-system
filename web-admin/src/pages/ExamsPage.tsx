@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react'
+import Dialog from '../Dialog'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { apiFetch } from '../api/client'
 import { FiveDomainStatus } from '../FiveDomainStatus'
-import { formatEnterpriseTime } from '../formatTime'
+import { ENTERPRISE_TIMEZONE, enterpriseDateTime, formatEnterpriseTime } from '../formatTime'
 import type { ExamSummary } from '../api/exams'
 
 interface ExamRow extends ExamSummary {
@@ -44,6 +45,8 @@ export default function ExamsPage() {
   const [revisions, setRevisions] = useState<DescriptionRevision[]>([])
   const [revising, setRevising] = useState(false)
 
+  const [filter, setFilter] = useState('')
+  const revisionsRequest = useRef(0)
   const [refresh, setRefresh] = useState(0)
 
   function changePage(next: number) {
@@ -75,6 +78,8 @@ export default function ExamsPage() {
   }
 
   async function openRevise(exam: ExamRow) {
+    const request = ++revisionsRequest.current
+    setRevisions([])
     setReviseTarget(exam)
     setReviseBody(exam.description ?? '')
     setError('')
@@ -83,9 +88,9 @@ export default function ExamsPage() {
       const { data } = await apiFetch<DescriptionRevision[]>(
         `/admin/exams/${exam.id}/description-revisions`,
       )
-      setRevisions(data)
+      if (request === revisionsRequest.current) setRevisions(data)
     } catch {
-      setRevisions([])
+      if (request === revisionsRequest.current) setError('无法加载修订历史，请重新打开查看。')
     }
   }
 
@@ -140,47 +145,49 @@ export default function ExamsPage() {
     return Boolean(exam.publishedVersionId) && exam.lifecycle !== 'draft'
   }
 
+  const shown = exams.filter(exam => [exam.title, exam.examCode].some(v => v?.toLowerCase().includes(filter.trim().toLowerCase())))
   return (
     <div className="page">
       <header className="page-header">
         <h1>考试管理</h1>
-        <p className="page-desc">考试列表、创建向导、发布后说明修订与整场取消</p>
+        <p className="page-desc">草稿可继续配置，发布后仅能修订考试说明。</p>
       </header>
 
-      {error && <p className="form-error">{error}</p>}
-      {success && <p className="form-success">{success}</p>}
+      {error && <p className="form-error" role="alert">{error}</p>}
+      {success && <p className="form-success" role="status">{success}</p>}
 
       <section className="card">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-          <h2 style={{ margin: 0 }}>考试列表</h2>
-          <Link to="/exams/wizard" className="btn-primary" style={{ textDecoration: 'none' }}>
-            创建考试
-          </Link>
+        <div className="filter-box">
+          <h2>考试列表 <small>共 {total} 场</small></h2>
+          <input type="search" placeholder="搜索本页考试名或考试码" aria-label="搜索本页考试" value={filter} onChange={e => setFilter(e.target.value)} />
+          {error && <button onClick={() => { setError(''); setLoading(true); setRefresh(value => value + 1) }}>刷新</button>}
+          <Link to="/exams/wizard" className="btn-primary">创建考试</Link>
         </div>
-
         {loading ? (
           <p>加载中…</p>
         ) : exams.length === 0 ? (
-          <p className="page-desc">暂无考试，点击「创建考试」开始配置。</p>
+          <p className="page-desc">{error ? '考试列表未加载' : '暂无考试，点击「创建考试」开始配置。'}</p>
+        ) : !shown.length ? (
+          <p>本页没有匹配考试，<button className="btn-text" onClick={() => setFilter('')}>清除筛选</button></p>
         ) : (
-          <table className="data-table">
+          <table className="data-table exams-table">
             <thead>
               <tr>
                 <th>标题</th>
                 <th>考试码</th>
-                <th>五域状态</th>
-                <th>开放时间</th>
+                <th>考试状态</th>
+                <th>开卷窗口 <small>{timeZone || ENTERPRISE_TIMEZONE}</small></th>
                 <th>操作</th>
               </tr>
             </thead>
             <tbody>
-              {exams.map((exam) => (
+              {shown.map((exam) => (
                 <tr key={exam.id}>
                   <td>
-                    {exam.title}
-                    {exam.reviewRequired && <p className="locked-banner">需核对 · {exam.reviewReason}</p>}
+                    <strong>{exam.title}</strong>
+                    {exam.reviewRequired && <p className="sub-line danger">需核对 · {exam.reviewReason}</p>}
                   </td>
-                  <td>{exam.examCode || '—'}</td>
+                  <td className="exam-code">{exam.examCode || '—'}</td>
                   <td>
                     <FiveDomainStatus
                       lifecycle={exam.lifecycle}
@@ -190,8 +197,8 @@ export default function ExamsPage() {
                     />
                   </td>
                   <td>
-                    <div>{formatEnterpriseTime(exam.openStartAt, timeZone)}</div>
-                    <div>停止新开卷 {formatEnterpriseTime(exam.stopAttemptAt, timeZone)}</div>
+                    <div className="window">开始　{enterpriseDateTime(exam.openStartAt, timeZone || ENTERPRISE_TIMEZONE).replace('T', ' ') || '未设置'}</div>
+                    <div className="window">停止　{enterpriseDateTime(exam.stopAttemptAt, timeZone || ENTERPRISE_TIMEZONE).replace('T', ' ') || '未设置'}</div>
                   </td>
                   <td>
                     {exam.lifecycle === 'draft' && (
@@ -202,7 +209,7 @@ export default function ExamsPage() {
                         <button type="button" className="btn-text" onClick={() => void openRevise(exam)}>
                           修订说明
                         </button>
-                        {' · '}
+                        <br />
                       </>
                     )}
                     {isPublished(exam) && (
@@ -214,10 +221,10 @@ export default function ExamsPage() {
                     )}
                     {exam.lifecycle !== 'cancelled' && exam.lifecycle !== 'draft' && (
                       <>
-                        {' · '}
+                        <br />
                         <button
                           type="button"
-                          className="btn-text"
+                          className="btn-text danger"
                           disabled={cancellingId === exam.id}
                           onClick={() => openCancel(exam)}
                         >
@@ -241,9 +248,9 @@ export default function ExamsPage() {
       </section>
 
       {reviseTarget && (
-        <div className="modal-overlay" role="dialog" aria-modal="true">
-          <div className="modal-card">
+        <Dialog label="修订考试说明" onDismiss={() => setReviseTarget(null)} busy={revising} error={error}>
             <h2>修订考试说明</h2>
+            <p><strong>{reviseTarget.title}</strong></p>
             <p className="page-desc">
               已发布考试只能改说明，规则、人员与时间窗口不可改。修订写入审计与修订史。
             </p>
@@ -286,15 +293,14 @@ export default function ExamsPage() {
                 {revising ? '保存中…' : '保存说明'}
               </button>
             </div>
-          </div>
-        </div>
+        </Dialog>
       )}
 
       {cancelTarget && (
-        <div className="modal-overlay" role="dialog" aria-modal="true">
-          <div className="modal-card">
+        <Dialog label="取消整场考试" onDismiss={() => setCancelTarget(null)} busy={!!cancellingId} error={error}>
             <h2>取消整场考试</h2>
-            <p className="page-desc">取消不可逆。请分别填写员工可见说明与内部原因。</p>
+            <p><strong>{cancelTarget.title}</strong>　{cancelTarget.examCode}</p>
+            <p className="page-desc">取消整场考试后不可恢复，现有记录只作历史保留。请分别填写员工可见说明与内部原因。</p>
             <label className="field">
               员工可见原因（必填）
               <textarea
@@ -322,15 +328,14 @@ export default function ExamsPage() {
               </button>
               <button
                 type="button"
-                className="btn-primary"
+                className="btn-danger"
                 onClick={() => void handleCancel()}
                 disabled={Boolean(cancellingId)}
               >
                 {cancellingId ? '取消中…' : '确认取消'}
               </button>
             </div>
-          </div>
-        </div>
+        </Dialog>
       )}
     </div>
   )

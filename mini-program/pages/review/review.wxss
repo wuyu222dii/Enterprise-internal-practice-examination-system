@@ -1,31 +1,6 @@
-.review-item {
-  margin-bottom: 24rpx;
-}
-
-.review-head {
-  display: flex;
-  justify-content: space-between;
-  font-size: 26rpx;
-  color: #6b7280;
-  margin-bottom: 12rpx;
-}
-
-.stem {
-  font-size: 30rpx;
-  font-weight: 500;
-  margin-bottom: 16rpx;
-}
-
-.review-line {
-  font-size: 26rpx;
-  color: #4b5563;
-  margin-top: 8rpx;
-}
-
-.result-pass {
-  color: #16a34a;
-}
-
-.result-fail {
-  color: #dc2626;
-}
+.score { color: var(--blue); font-size: 23px; font-weight: 700; margin-top: 8px; }
+.stem { font-size: 17px; font-weight: 600; margin: 12px 0; white-space: pre-wrap; }
+.answer { margin: 8px 0; white-space: pre-wrap; }
+.answer text { font-size: 14px; margin-right: 12px; color: var(--soft); }
+.explain { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 14px; white-space: pre-wrap; }
+.explain .field-label { color: var(--blue); }

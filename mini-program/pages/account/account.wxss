@@ -1,44 +1,8 @@
-.profile-hero {
-  background: #ffffff;
-  padding: 40rpx 48rpx;
-  display: flex;
-  align-items: center;
-}
-
-.avatar {
-  width: 96rpx;
-  height: 96rpx;
-  border-radius: 56rpx;
-  background: #1b4b8a;
-  color: #ffffff;
-  font-size: 40rpx;
-  font-weight: 700;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin-right: 28rpx;
-  flex-shrink: 0;
-}
-
-.profile-meta {
-  flex: 1;
-}
-
-.employee-no {
-  margin-top: 8rpx;
-  font-size: 26rpx;
-  font-weight: 500;
-  color: #1b4b8a;
-}
-
-.btn-ghost {
-  margin-top: 32rpx;
-}
-
-.field {
-  margin-top: 24rpx;
-}
-
-.help-text {
-  margin: 16rpx 0;
-}
+.profile { padding: 8px 0; }
+.avatar { display: flex; align-items: center; justify-content: center; width: 62px; height: 62px; border-radius: 50%; color: white; font-weight: 700; background: var(--blue); font-size: 25px; }
+.tag { margin-top: 6px; }
+.menu-item { padding: 10px 16px; }
+.record-links { display: flex; padding: 10px 0; }
+.record-links button { flex: 1; flex-direction: column; padding: 8px 2px; gap: 7px; color: var(--ink); }
+.record-links image { height: 24px; width: 24px; }
+.header-title { margin-top: 8px; }

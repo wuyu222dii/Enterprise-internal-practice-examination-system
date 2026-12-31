@@ -1,5 +1,9 @@
 # 备份、恢复与监控
 
+## 入口与告警
+
+按[部署说明](../../docs/07-部署运维/00-本地与生产部署.md)配置网关和后端使用同一独立入口密钥。两个入口按监听端口区分，禁止转发客户端提供的入口标识。只从内网采集 `/api/v1/actuator/prometheus`，使用管理员会话。关注 `exam_core_unavailable`、`exam_core_requests_total`、`exam_core_probes_total` 和采集目标存活状态。另用外部监测核对实际入口和 15 秒告警时限。
+
 ## 加密备份
 
 要求 OpenSSL 3 的 CMS AES-256-GCM、PostgreSQL 客户端或 Docker Compose。备份机只放接收方的公开证书，恢复私钥、应用密钥与业务数据分开保管。使用受信任且受访问控制的备份源，滚动保留至少 90 天，每季度恢复到空库核对。脚本不会自动删除旧备份。

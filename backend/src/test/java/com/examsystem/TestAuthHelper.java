@@ -52,6 +52,16 @@ final class TestAuthHelper {
                 .path("data").path("token").asText();
     }
 
+    static String loginMini(MockMvc mockMvc, ObjectMapper mapper, String employeeNo, String code) throws Exception {
+        String password = "ADMIN001".equals(employeeNo) ? "Admin@12345" : "Admin@123";
+        var result = mockMvc.perform(post("/auth/login").header("X-Exam-Entry", "public")
+                        .contentType(MediaType.APPLICATION_JSON).content("""
+                                {"employeeNo":"%s","password":"%s","clientType":"miniProgram","code":"%s"}
+                                """.formatted(employeeNo, password, code)))
+                .andExpect(status().isOk()).andReturn();
+        return mapper.readTree(result.getResponse().getContentAsString()).path("data").path("token").asText();
+    }
+
     static String loginExam001(MockMvc mockMvc, ObjectMapper objectMapper) throws Exception {
         MvcResult loginResult = tryLoginExam001(mockMvc, "Admin@123");
         if (loginResult.getResponse().getStatus() != 200) {

@@ -1,3 +1,5 @@
+import { usePageLoad } from '../usePageLoad'
+import { confirmAction } from '../confirmAction'
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { apiFetch } from '../api/client'
@@ -57,14 +59,11 @@ export default function ImportTasksPage() {
   const [page, setPage] = useState(1)
   const [bankId, setBankId] = useState('')
   const [status, setStatus] = useState('')
-  const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [actingId, setActingId] = useState('')
   const pageSize = 20
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError('')
+  const read = useCallback(async (signal: AbortSignal) => {
     try {
       const params = new URLSearchParams({
         page: String(page),
@@ -72,14 +71,16 @@ export default function ImportTasksPage() {
       })
       if (bankId) params.set('questionBankId', bankId)
       if (status) params.set('status', status)
-      const { data, meta } = await apiFetch<PagedTasks>(`/import/tasks?${params.toString()}`)
+      const { data, meta } = await apiFetch<PagedTasks>(`/import/tasks?${params.toString()}`, { signal })
+      if (signal.aborted) return
       setTimeZone(meta.timezone ?? ENTERPRISE_TIMEZONE)
       setTasks(data.items)
       setTotal(data.total)
     } catch (err) {
+      if (signal.aborted) return
+      setTasks([])
+      setTotal(0)
       setError(err instanceof Error ? err.message : '加载导入任务失败')
-    } finally {
-      setLoading(false)
     }
   }, [page, bankId, status])
 
@@ -89,17 +90,20 @@ export default function ImportTasksPage() {
       .catch(() => {})
   }, [])
 
-  useEffect(() => {
-    load()
-  }, [load])
+  const { loading, reload } = usePageLoad(read)
+
+  function changePage(next: number) {
+    setError('')
+    setPage(next)
+  }
 
   async function handleCancel(task: ImportTask) {
-    if (!window.confirm(`取消导入任务 ${task.id}？取消后不可确认导入。`)) return
+    if (!await confirmAction(`取消导入任务 ${task.id}？取消后不可确认导入。`, '取消导入')) return
     setActingId(task.id)
     setError('')
     try {
       await apiFetch(`/import/tasks/${task.id}/cancel`, { method: 'POST' })
-      await load()
+      await reload()
     } catch (err) {
       setError(err instanceof Error ? err.message : '取消失败')
     } finally {
@@ -112,7 +116,7 @@ export default function ImportTasksPage() {
     setError('')
     try {
       await apiFetch(`/import/tasks/${task.id}/revalidate`, { method: 'POST' })
-      await load()
+      await reload()
     } catch (err) {
       setError(err instanceof Error ? err.message : '重新校验失败')
     } finally {
@@ -123,7 +127,7 @@ export default function ImportTasksPage() {
   const bankName = (id: string) => banks.find((b) => b.id === id)?.name ?? id
   const totalPages = Math.max(1, Math.ceil(total / pageSize))
   const canCancel = (task: ImportTask) => task.status === 'preview_ready' || task.status === 'needs_revalidation'
-  const canContinue = (task: ImportTask) => task.status === 'preview_ready'
+  const canContinue = (task: ImportTask) => task.fileAvailable && task.status === 'preview_ready'
   const canRevalidate = (task: ImportTask) =>
     task.status === 'expired' || task.status === 'needs_revalidation' || task.status === 'preview_ready'
 
@@ -134,18 +138,18 @@ export default function ImportTasksPage() {
         <p className="page-desc">共 {total} 条，时间按企业时区 {timeZone} 显示。连续 30 天无活动后过期，文件保留 180 天。清理前可重新校验。</p>
       </header>
 
-      {error && <p className="form-error">{error}</p>}
+      {error && <p className="form-error" role="alert">{error}</p>}
 
       <section className="card">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, gap: 12, flexWrap: 'wrap' }}>
-          <h2 style={{ margin: 0 }}>任务列表</h2>
+        <div className="filter-box">
+          <h2>任务列表</h2>
           <div className="inline-form" style={{ margin: 0 }}>
             <label>
               题库
               <select
-                value={bankId}
+                value={bankId} disabled={!!actingId}
                 onChange={(e) => {
-                  setPage(1)
+                  changePage(1)
                   setBankId(e.target.value)
                 }}
               >
@@ -160,9 +164,9 @@ export default function ImportTasksPage() {
             <label>
               状态
               <select
-                value={status}
+                value={status} disabled={!!actingId}
                 onChange={(e) => {
-                  setPage(1)
+                  changePage(1)
                   setStatus(e.target.value)
                 }}
               >
@@ -173,6 +177,11 @@ export default function ImportTasksPage() {
                 ))}
               </select>
             </label>
+            {(bankId || status) && <button className="btn-text" disabled={!!actingId} onClick={() => {
+              changePage(1)
+              setBankId('')
+              setStatus('')
+            }}>清除筛选</button>}
             <Link to="/import" className="btn-primary" style={{ textDecoration: 'none' }}>
               新建导入
             </Link>
@@ -182,7 +191,7 @@ export default function ImportTasksPage() {
         {loading ? (
           <p>加载中…</p>
         ) : tasks.length === 0 ? (
-          <p className="stub-note">暂无导入任务</p>
+          <p className="stub-note">{error ? '加载失败' : bankId || status ? '当前筛选条件下没有导入任务' : '暂无导入任务'} <button type="button" className="btn-text" onClick={() => { setError(''); void reload() }}>刷新</button></p>
         ) : (
           <>
             <table className="data-table">
@@ -203,7 +212,9 @@ export default function ImportTasksPage() {
                   <tr key={task.id}>
                     <td>{task.id}</td>
                     <td>{bankName(task.questionBankId)}</td>
-                    <td>{STATUS_LABELS[task.status] ?? task.status}</td>
+                    <td><span className={task.status === 'completed' ? 'badge ok' : 'badge'}>{STATUS_LABELS[task.status] ?? task.status}</span>
+                      {!task.fileAvailable && canRevalidate(task) && <small className="sub-line">文件已清理，请重新上传</small>}
+                    </td>
                     <td>{task.totalCount} / {task.importableCount} / {task.errorCount}</td>
                     <td>{task.importedCount}</td>
                     <td>{enterpriseDateTime(task.createdAt, timeZone).replace('T', ' ')}</td>
@@ -226,7 +237,7 @@ export default function ImportTasksPage() {
                           <button
                             type="button"
                             className="btn-text"
-                            disabled={actingId === task.id}
+                            disabled={!!actingId}
                             onClick={() => void handleRevalidate(task)}
                           >
                             {actingId === task.id ? '校验中…' : '重新校验'}
@@ -238,7 +249,7 @@ export default function ImportTasksPage() {
                         <button
                           type="button"
                           className="btn-text"
-                          disabled={actingId === task.id}
+                          disabled={!!actingId}
                           onClick={() => void handleCancel(task)}
                         >
                           {actingId === task.id ? '处理中…' : '取消'}
@@ -251,11 +262,11 @@ export default function ImportTasksPage() {
             </table>
             {totalPages > 1 && (
               <p>
-                <button type="button" className="btn-text" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
+                <button type="button" className="btn-text" disabled={!!actingId || page <= 1} onClick={() => changePage(page - 1)}>
                   上一页
                 </button>
                 {' '}第 {page} / {totalPages} 页{' '}
-                <button type="button" className="btn-text" disabled={page >= totalPages} onClick={() => setPage((p) => p + 1)}>
+                <button type="button" className="btn-text" disabled={!!actingId || page >= totalPages} onClick={() => changePage(page + 1)}>
                   下一页
                 </button>
               </p>

@@ -20,6 +20,7 @@ spring:
 
 exam:
   security:
+    gateway-key: ""
     session-ttl-hours: 1
   observation:
     window-seconds: 20

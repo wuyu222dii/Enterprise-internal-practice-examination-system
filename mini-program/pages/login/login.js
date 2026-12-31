@@ -1,8 +1,10 @@
 const app = getApp()
+const { startCooldown } = require('../../utils/smsCooldown')
 const { validatePasswordPolicy, PASSWORD_POLICY_HINT } = require('../../utils/passwordPolicy')
 
 Page({
   data: {
+    wait: 0,
     view: 'login',
     employeeNo: '',
     password: '',
@@ -12,10 +14,12 @@ Page({
     newPassword: '',
     passwordHint: PASSWORD_POLICY_HINT,
     forgotStep: 'idle',
-    error: '',
+    error: app.globalData.apiBase ? '' : '未配置小程序服务地址，请联系管理员',
     success: '',
     loading: false,
   },
+
+  onUnload() { clearInterval(this.smsTimer) },
 
   onEmployeeNoInput(e) {
     this.setData({ employeeNo: e.detail.value.trim() })
@@ -38,10 +42,12 @@ Page({
   },
 
   onShowForgot() {
-    this.setData({ view: 'forgot', error: '', success: '', forgotStep: 'idle' })
+    if (!app.globalData.apiBase || this.data.loading) return
+    this.setData({ view: 'forgot', password: '', error: '', success: '', forgotStep: 'idle' })
   },
 
   onShowLogin() {
+    if (this.data.loading) return
     this.setData({
       view: 'login',
       error: '',
@@ -54,29 +60,33 @@ Page({
   },
 
   onLogin() {
+    if (this.data.loading || !app.globalData.apiBase) return
     const { employeeNo, password } = this.data
     if (!employeeNo || !password) {
       this.setData({ error: '请输入工号和密码' })
       return
     }
+    app.logout()
     this.setData({ loading: true, error: '' })
+    app.loginCode(code => this.loginWithCode(employeeNo, password, code), () => {
+      this.setData({ loading: false, error: '微信登录失败，请重试' })
+    })
+  },
+
+  loginWithCode(employeeNo, password, code) {
     wx.request({
       url: `${app.globalData.apiBase}/auth/login`,
       method: 'POST',
-      data: { employeeNo, password, clientType: 'miniProgram' },
+      data: { employeeNo, password, clientType: 'miniProgram', code },
       success: (res) => {
         if (res.statusCode === 200 && res.data && res.data.data) {
           const { token, session } = res.data.data
           app.setAuth(token, session)
-          if (session.mustChangePassword) {
-            wx.reLaunch({ url: '/pages/account/account?forceChange=1' })
-          } else if (!session.miniProgramBound) {
-            wx.reLaunch({ url: '/pages/account/account?forceBind=1' })
-          } else {
-            wx.reLaunch({ url: '/pages/home/home' })
-          }
+          app.enter()
         } else {
-          this.setData({ error: '工号或密码错误' })
+          const message = [422, 502, 503].includes(res.statusCode)
+            ? '微信身份验证失败，请稍后重试或联系管理员' : '工号或密码错误'
+          this.setData({ error: message })
         }
       },
       fail: () => {
@@ -89,6 +99,8 @@ Page({
   },
 
   onSendResetSms() {
+    if (this.data.loading || this.data.wait) return
+    if (!this.data.employeeNo) return this.setData({ error: '请输入工号' })
     const { phone } = this.data
     if (!phone) {
       this.setData({ error: '请输入预留手机号' })
@@ -102,9 +114,10 @@ Page({
       data: { phone, purpose: 'resetPassword' },
       success: (res) => {
         if (res.statusCode === 200) {
-          this.setData({ forgotStep: 'verify', success: '若号码已登记，请在 5 分钟内使用验证码' })
+          startCooldown(this)
+          this.setData({ forgotStep: 'verify', code: '', success: '若号码已登记，请在 5 分钟内使用验证码' })
         } else {
-          this.setData({ error: res.data?.error?.message || '发送失败，请稍后重试' })
+          this.setData({ error: '发送失败，请检查号码或稍后重试' })
         }
       },
       fail: () => {
@@ -117,6 +130,7 @@ Page({
   },
 
   onVerifyResetSms() {
+    if (this.data.loading) return
     const { phone, code } = this.data
     if (!code) {
       this.setData({ error: '请输入验证码' })
@@ -149,6 +163,7 @@ Page({
   },
 
   onResetPassword() {
+    if (this.data.loading) return
     const { employeeNo, resetToken, newPassword } = this.data
     if (!employeeNo) {
       this.setData({ error: '请输入工号' })
@@ -183,7 +198,7 @@ Page({
           })
           wx.showToast({ title: '密码已重置', icon: 'success' })
         } else {
-          this.setData({ resetToken: '', forgotStep: 'idle', code: '', newPassword: '', error: (res.data?.error?.message || '重置失败') + '，请重新验证短信' })
+          this.setData({ resetToken: '', forgotStep: 'idle', code: '', newPassword: '', error: '重置失败，请检查填写的信息并重新验证短信' })
         }
       },
       fail: () => {

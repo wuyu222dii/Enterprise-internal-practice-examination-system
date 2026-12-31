@@ -1,107 +1,103 @@
-// PERF-01: 500 employees hold an in-progress attempt and save an answer roughly every 20 seconds
-// for 30 minutes. Targets (requirement 17.2): answer save P95 <= 1s, non-business failure rate
-// <= 0.1%.
-//
-// The employee signs in once and keeps the session for the whole exam, exactly as a real client
-// does, so login and paper retrieval are per-VU setup rather than part of the measured loop.
-//
-//   EXAM_ID=<id> k6 run scripts/load-test/perf01-sustained.js               # full 30 minutes
-//   EXAM_ID=<id> DURATION=5m k6 run scripts/load-test/perf01-sustained.js   # shorter sample
+// Each employee signs in exactly once. A failed login or resumed paper invalidates the run.
 import { check, sleep } from 'k6';
 import exec from 'k6/execution';
-import { Rate, Trend } from 'k6/metrics';
+import { Counter, Rate, Trend } from 'k6/metrics';
 import {
-  employeeNoForVu,
-  getPaperItems,
-  login,
-  saveAnswer,
-  startOrResumeAttempt,
+  confirmed, employeeNoForVu, getDetail, getPaperItems, login, saveAnswer, startOrResumeAttempt,
 } from './lib/capacity.js';
 
 const VUS = Number(__ENV.VUS || 500);
-const DURATION = __ENV.DURATION || '30m';
-const SAVE_INTERVAL_SECONDS = Number(__ENV.SAVE_INTERVAL_SECONDS || 20);
+const duration = /^(\d+)([smh])$/.exec(__ENV.DURATION || '30m');
+if (!duration || Number(duration[1]) === 0) throw new Error('DURATION must be positive, e.g. 100s or 30m');
+const seconds = Number(duration[1]) * { s: 1, m: 60, h: 3600 }[duration[2]];
+const saveEvery = Number(__ENV.SAVE_INTERVAL_SECONDS || 20);
+if (!Number.isInteger(saveEvery) || saveEvery < 1) throw new Error('Invalid SAVE_INTERVAL_SECONDS');
 
 const saveDuration = new Trend('answer_save_duration', true);
 const firstSaveDuration = new Trend('first_answer_save_duration', true);
 const loginLaunch = new Trend('login_launch_ms', true);
+const loginElapsed = new Trend('login_elapsed_ms', true);
+const newPapers = new Counter('new_papers');
+const firstSaved = new Counter('first_answers_confirmed');
+const saves = new Counter('answers_confirmed');
 const saveFailures = new Rate('answer_save_failures');
 const sessionFailures = new Rate('session_setup_failures');
+const finished = new Counter('verified_employees');
 
 export const options = {
   scenarios: {
     sustained: {
-      executor: 'constant-vus',
-      vus: VUS,
-      duration: DURATION,
-      gracefulStop: '60s',
+      executor: 'per-vu-iterations', vus: VUS, iterations: 1, maxDuration: `${seconds + 120}s`,
     },
   },
+  maxRedirects: 0,
   thresholds: {
-    'answer_save_duration': ['p(95)<1000'],
-    'answer_save_failures': ['rate<0.001'],
-    'session_setup_failures': ['rate<0.001'],
+    login_launch_ms: ['max<1000'],
+    new_papers: [`count==${VUS}`],
+    first_answers_confirmed: [`count==${VUS}`],
+    verified_employees: [`count==${VUS}`],
+    answers_confirmed: [`count>=${VUS * Math.ceil(seconds / saveEvery)}`],
+    answer_save_duration: ['p(95)<=1000'],
+    answer_save_failures: ['rate==0'],
+    session_setup_failures: ['rate==0'],
+    service_failures: ['rate<=0.001'],
+    checks: ['rate==1'],
   },
 };
 
-// Per-VU state: each VU gets its own module instance, so this is the employee's live session.
-let session = null;
-// Answer versions must strictly increase per item, so track what this VU has already written.
-let versionByItem = {};
-
-function openSession() {
-  const token = login(employeeNoForVu());
-  if (!token) {
-    return null;
-  }
-  const { attemptId } = startOrResumeAttempt(token);
-  if (!attemptId) {
-    return null;
-  }
-  const { items } = getPaperItems(token, attemptId);
-  if (items.length === 0) {
-    return null;
-  }
-  return { token, attemptId, items };
-}
-
 export default function () {
-  if (session === null) {
-    if (__ITER === 0) loginLaunch.add(Date.now() - exec.scenario.startTime);
-    session = openSession();
-    const ready = check(session, { 'session established': (s) => s !== null });
-    sessionFailures.add(!ready);
-    if (!ready) {
-      // Ran out of attempt allowance or failed to sign in; do not hammer the endpoint.
-      sleep(SAVE_INTERVAL_SECONDS);
-      return;
+  const launched = Date.now();
+  loginLaunch.add(launched - exec.scenario.startTime);
+  const token = login(employeeNoForVu());
+  loginElapsed.add(Date.now() - launched);
+  const opened = token && startOrResumeAttempt(token);
+  const items = opened?.attemptId && !opened.resumed && getPaperItems(token, opened.attemptId).items;
+  const ready = check(items, { 'new complete paper': (paper) => Boolean(paper?.length) });
+  sessionFailures.add(!ready);
+  newPapers.add(ready ? 1 : 0);
+  if (!ready) return;
+
+  const { attemptId } = opened;
+  const versions = new Map();
+  const start = Date.now();
+  // Full runs require 30 minutes of overlap. Allow the login queue one minute before that window.
+  const commonStart = exec.scenario.startTime + 60000;
+  if (seconds >= 1800 && !check(start, { 'ready before common window': t => t <= commonStart })) return;
+  const end = (seconds >= 1800 ? commonStart : start) + seconds * 1000;
+  let nextSave = start;
+  let nextPoll = Math.min(start + 10000, end);
+  let index = 0;
+  while (true) {
+    sleep(Math.max(0, Math.min(nextPoll, nextSave) - Date.now()) / 1000);
+    if (nextPoll <= nextSave) {
+      const detail = getDetail(token, attemptId);
+      const matches = check(detail, {
+        'same attempt and all confirmed versions recovered': d => d?.attemptId === attemptId
+          && d.attemptStatus === 'inProgress' && d.confirmedAnswers?.length === versions.size
+          && d.confirmedAnswers.every(a => a.saveStatus === 'saved'
+            && a.confirmedVersion === versions.get(a.itemId) && a.answer?.length === 1 && a.answer[0] === 'B'),
+      });
+      if (!matches) return;
+      if (nextPoll === end) break;
+      nextPoll = Math.min(nextPoll + 10000, end);
+      continue;
     }
+
+    const { itemId } = items[index % items.length];
+    const version = (versions.get(itemId) || 0) + 1;
+    const res = saveAnswer(token, attemptId, itemId, version);
+    const saved = confirmed(res, itemId, version);
+    saveFailures.add(!saved);
+    if (!check(saved, { 'matching saved item, version and confirmation time': v => v })) return;
+    versions.set(itemId, version);
+    saves.add(1);
+    saveDuration.add(res.timings.duration);
+    if (index === 0) {
+      firstSaved.add(1);
+      firstSaveDuration.add(res.timings.duration);
+    }
+    index++;
+    nextSave += saveEvery * 1000;
   }
-
-  const item = session.items[__ITER % session.items.length];
-  const nextVersion = (versionByItem[item.itemId] || 0) + 1;
-  const res = saveAnswer(session.token, session.attemptId, item.itemId, nextVersion);
-
-  saveDuration.add(res.timings.duration);
-  if (__ITER === 0) firstSaveDuration.add(res.timings.duration);
-  if (res.status === 200) {
-    const confirmed = check(res.json('data'), {
-      'answer confirmed': (data) => data?.saveStatus === 'saved'
-        && data.itemId === item.itemId && data.confirmedVersion === nextVersion,
-    });
-    if (confirmed) versionByItem[item.itemId] = nextVersion;
-    saveFailures.add(!confirmed);
-  } else if (res.status === 409) {
-    // Version conflict is a defined business outcome; resync by skipping ahead.
-    versionByItem[item.itemId] = nextVersion;
-    saveFailures.add(false);
-  } else if (res.status === 401) {
-    // Session expired mid-run: re-establish it on the next iteration.
-    session = null;
-    saveFailures.add(false);
-  } else {
-    saveFailures.add(true);
-  }
-
-  sleep(SAVE_INTERVAL_SECONDS);
+  finished.add(1);
 }

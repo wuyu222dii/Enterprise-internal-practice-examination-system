@@ -1,3 +1,4 @@
+import { confirmAction } from '../confirmAction'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { apiFetch } from '../api/client'
@@ -241,7 +242,7 @@ export default function ExamWizardPage() {
         setPassingScoreVisible(showPass && Boolean(resultPolicy?.passingScoreVisible))
         setShowCorrectCount(Boolean(resultPolicy?.showCorrectCount))
         setShowWrongCount(Boolean(resultPolicy?.showWrongCount))
-        setShowAnswers(resultPolicy?.showAnswers ?? resultPolicy?.perItemReviewAllowed ?? false)
+        setShowAnswers(resultPolicy?.showAnswers ?? (resultPolicy?.showExplanation == null && Boolean(resultPolicy?.perItemReviewAllowed)))
         setShowExplanation(Boolean(resultPolicy?.showExplanation))
         setInitial(settings)
       } catch (err) {
@@ -387,13 +388,15 @@ export default function ExamWizardPage() {
         setSuccess('本步草稿已保存')
       } else if (step < STEPS.length - 1) {
         setStep(step + 1)
+        document.getElementById('exam-steps')?.focus()
       } else {
         const { data: preflight } = await apiFetch<PreflightResult>(`${path}/preflight`, { method: 'POST' })
         if (!preflight.ready) {
           setPreflightIssues(preflight.issues)
+          requestAnimationFrame(() => document.getElementById('preflight')?.focus())
           return
         }
-        if (!window.confirm(`确认发布「${title}」？发布后试题、人员及考试规则将固定。`)) return
+        if (!await confirmAction(`确认发布「${title}」？发布后试题、人员及考试规则将固定。`, '确认发布')) return
         await apiFetch(`${path}/publish`, { method: 'POST' })
         navigate('/exams', { replace: true })
         return
@@ -401,6 +404,7 @@ export default function ExamWizardPage() {
       if (isNew) navigate(`/exams/${currentExamId}/wizard`, { replace: true })
     } catch (err) {
       setError(err instanceof Error ? err.message : '保存失败')
+      requestAnimationFrame(() => document.getElementById('wizard-error')?.focus())
     } finally {
       setLoading(false)
     }
@@ -414,33 +418,24 @@ export default function ExamWizardPage() {
           步骤 {step + 1}/{STEPS.length}：{STEPS[step]}
           {examId && ` · 考试 ID ${examId}`}
         </p>
+        <div className="page-actions"><Link to="/exams">← 返回考试列表</Link></div>
       </header>
 
-      <p>
-        <Link to="/exams">← 返回考试列表</Link>
-      </p>
 
-      {error && <p className="form-error">{error}</p>}
-      {success && <p className="form-success">{success}</p>}
+
+      {error && <p className="form-error" role="alert" id="wizard-error" tabIndex={-1}>{error}</p>}
+      {success && <p className="form-success" role="status">{success}</p>}
 
       {!initial && !error && <p>加载考试配置…</p>}
       {initial && <section className="card">
-        <div style={{ display: 'flex', gap: 8, marginBottom: 16, flexWrap: 'wrap' }}>
+        <ol className="step-track" aria-label="配置步骤" tabIndex={-1} id="exam-steps">
           {STEPS.map((label, index) => (
-            <span
-              key={label}
-              style={{
-                padding: '4px 12px',
-                borderRadius: 4,
-                background: index === step ? '#2563eb' : index < step ? '#dbeafe' : '#f3f4f6',
-                color: index === step ? '#fff' : '#374151',
-                fontSize: 14,
-              }}
-            >
-              {index + 1}. {label}
-            </span>
+            <li key={label} aria-current={index === step ? 'step' : undefined}
+              className={step === index ? 'current' : step > index ? 'done' : undefined}>
+              <b>{step > index ? '✓' : index + 1}</b>{label}
+            </li>
           ))}
-        </div>
+        </ol>
 
         <form className="stack-form" onSubmit={(e) => { e.preventDefault(); void saveStep(false) }}
           onChange={() => { setSuccess(''); setError('') }}>
@@ -460,6 +455,7 @@ export default function ExamWizardPage() {
                 考试说明
                 <textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={3} />
               </label>
+              <div className="form-row">
               <label>
                 开放开始时间（企业时区 {timeZone}）
                 <input type="datetime-local" step={1} value={openStartAt}
@@ -470,6 +466,7 @@ export default function ExamWizardPage() {
                 <input type="datetime-local" step={1} value={stopAttemptAt}
                   onChange={(e) => setStopAttemptAt(e.target.value)} required />
               </label>
+              </div>
               <p className="field-hint">停止新开卷后，已开始的考试仍按个人剩余时长继续。</p>
             </>
           )}
@@ -846,7 +843,7 @@ export default function ExamWizardPage() {
                 />
                 显示解析
               </label>
-              <p className="field-hint">整场结束且员工无剩余合法机会后才可复盘。未公开通过结论时将同时隐藏及格分，请勿在考试说明中写入及格线。</p>
+              <p className="field-hint">公开设置同样适用于外网小程序。整场结束且员工无剩余合法机会后才可复盘。未公开通过结论时将同时隐藏及格分，请勿在考试说明中写入及格线。</p>
             </>
           )}
 
@@ -873,15 +870,18 @@ export default function ExamWizardPage() {
                 </dd>
                 <dt>应考人员</dt>
                 <dd>{assigneeLabel()}</dd>
-                <dt>结果公开</dt>
+                <dt>结果公开（含外网小程序）</dt>
                 <dd>
-                  {revealTiming === 'afterExamEnd' ? '整场结束后' : '交卷后'}
+                  {showScore || showPassConclusion || showCorrectCount || showWrongCount
+                    ? revealTiming === 'afterExamEnd' ? '整场结束后' : '交卷后'
+                    : '不公开汇总项'}
                   {showScore ? ' · 总分' : ''}
                   {showPassConclusion ? ' · 是否通过' : ''}
                   {passingScoreVisible ? ' · 及格分' : ''}
                   {showCorrectCount ? ' · 正确数' : ''}
                   {showWrongCount ? ' · 错误数' : ''}
                 </dd>
+                {!showPassConclusion && <><dt>通过结论已隐藏</dt><dd>请确认考试说明中没有写入及格线。</dd></>}
                 <dt>整场结束后复盘</dt>
                 <dd>
                   {[showAnswers && '答案', showExplanation && '解析'].filter(Boolean).join(' · ') || '不开放'}
@@ -918,13 +918,19 @@ export default function ExamWizardPage() {
               </table>
               )}
               {preflightIssues.length > 0 && (
-                <ul className="form-error">
+                <ul className="form-error" id="preflight" tabIndex={-1} role="alert">
                   {preflightIssues.map((issue, index) => (
                     <li key={`${issue.code}-${index}`}>
                       {issue.message}
                       {issue.required != null && issue.available != null &&
                         `（需要 ${issue.required} 题，可用 ${issue.available} 题，缺口 ${Math.max(0, issue.required - issue.available)} 题）`}
                       {issue.ruleLineIndex != null && !issue.message.includes('规则行') && ` · 规则行 ${issue.ruleLineIndex + 1}`}
+                      {issue.code !== 'ATT_EXAM_PAUSED' && <button type="button" className="btn-text" onClick={() => {
+                        setStep(['EXM_MISSING_TITLE', 'EXM_MISSING_OPEN_WINDOW'].includes(issue.code) ? 0
+                          : issue.code === 'EXM_INVALID_ASSIGNMENTS' ? 2 : issue.code === 'EXM_INVALID_VISIBILITY' ? 3 : 1)
+                        setPreflightIssues([])
+                        document.getElementById('exam-steps')?.focus()
+                      }}>前往修正</button>}
                     </li>
                   ))}
                 </ul>
@@ -937,7 +943,7 @@ export default function ExamWizardPage() {
               <button
                 type="button"
                 className="btn-text"
-                onClick={() => setStep((s) => s - 1)}
+                onClick={() => {setError(''); setSuccess(''); setStep((s) => s - 1); document.getElementById('exam-steps')?.focus()}}
                 disabled={loading}
               >
                 上一步

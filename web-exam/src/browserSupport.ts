@@ -1,3 +1,5 @@
+import { useEffect, useState } from 'react'
+
 export function isSupportedExamBrowser(): boolean {
   const ua = navigator.userAgent
   if (/OPR\//.test(ua) || /Opera/.test(ua)) {
@@ -27,4 +29,16 @@ export function examCompatibility(): { ok: boolean; message: string } {
     ok: false,
     message: parts.join('；') + '。不满足时不能新开卷，已开始的考试可继续作答。',
   }
+}
+
+export function useExamCompatibility() {
+  const [compat, setCompat] = useState(examCompatibility)
+  useEffect(() => {
+    function refresh() {
+      setCompat(examCompatibility())
+    }
+    window.addEventListener('resize', refresh)
+    return () => window.removeEventListener('resize', refresh)
+  }, [])
+  return compat
 }

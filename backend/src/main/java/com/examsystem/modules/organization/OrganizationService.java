@@ -333,6 +333,9 @@ public class OrganizationService {
         }
         protectGrants(employee, newAdmin, newOutage);
         var before = Map.of("isAdmin", employee.isAdmin(), "hasOutageDisposition", employee.isHasOutageDisposition());
+        if ((employee.isAdmin() && !newAdmin) || (employee.isHasOutageDisposition() && !newOutage)) {
+            sessionService.invalidateAdminSessions(id);
+        }
         employee.setAdmin(newAdmin);
         employee.setHasOutageDisposition(newOutage);
         employeeRepository.save(employee);

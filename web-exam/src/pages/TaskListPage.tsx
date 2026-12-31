@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { ApiError, apiFetch } from '../api/client'
 import { FiveDomainStatus } from '../FiveDomainStatus'
 import { formatEnterpriseTime } from '../formatTime'
@@ -11,8 +11,11 @@ export default function TaskListPage() {
   const [examCodeFilter, setExamCodeFilter] = useState('')
   const [locateCode, setLocateCode] = useState('')
   const [locating, setLocating] = useState(false)
+  const [loadError, setLoadError] = useState('')
+  const [revision, setRevision] = useState(0)
   const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
+  const { state } = useLocation()
+  const [error, setError] = useState(state?.invalidExam ? '未找到可参加的考试，请从任务列表重新选择。' : '')
 
   useEffect(() => {
     const controller = new AbortController()
@@ -22,14 +25,14 @@ export default function TaskListPage() {
         const { data } = await apiFetch<ExamTask[]>('/exams/tasks', { signal })
         if (!signal.aborted) setTasks(data)
       } catch (err) {
-        if (!signal.aborted) setError(err instanceof Error ? err.message : '加载失败')
+        if (!signal.aborted) setLoadError(err instanceof Error ? err.message : '加载失败')
       } finally {
         if (!signal.aborted) setLoading(false)
       }
     }
     void load()
     return () => controller.abort()
-  }, [])
+  }, [revision])
 
   const filteredTasks = useMemo(() => {
     const query = examCodeFilter.trim().toLowerCase()
@@ -48,6 +51,7 @@ export default function TaskListPage() {
       setError('请输入考试码')
       return
     }
+    if (locating) return
     setLocating(true)
     setError('')
     try {
@@ -58,87 +62,85 @@ export default function TaskListPage() {
       }
       navigate(`/exams/${id}`)
     } catch (err) {
-      if (err instanceof ApiError) {
-        setError(err.message || '未找到可参加的考试')
-      } else {
-        setError(err instanceof Error ? err.message : '未找到可参加的考试')
-      }
+      setError(err instanceof ApiError && err.status < 500
+        ? '未找到可参加的考试，请检查考试码或联系管理员。'
+        : '暂时无法查找考试，请稍后重试。')
     } finally {
       setLocating(false)
     }
   }
 
   return (
-    <div className="page">
+    <main className="page">
       <header className="page-header">
         <h1>考试任务</h1>
-        <p className="page-desc">EX-02 输入考试码定位进入考试说明页</p>
+        <p className="page-desc">选择已分配的考试，或使用小程序里的考试码查找。确认开卷后才开始计时。</p>
       </header>
-
-      {error && <p className="form-error">{error}</p>}
-
-      <section className="card filter-bar">
-        <form className="inline-form" onSubmit={(e) => void handleLocate(e)}>
-          <label className="filter-label">
-            考试码定位
-            <input
-              type="text"
-              value={locateCode}
-              onChange={(e) => setLocateCode(e.target.value.toUpperCase())}
-              placeholder="例如 EX-DEMO1"
-              autoComplete="off"
-            />
-          </label>
-          <button type="submit" className="btn-primary" disabled={locating}>
-            {locating ? '定位中…' : '进入考试'}
-          </button>
+      <section className="card locate-panel">
+        <form className="inline-form" onSubmit={handleLocate}>
+          <label htmlFor="locator">考试码定位</label>
+          <input id="locator" value={locateCode} onChange={(e) => setLocateCode(e.target.value.toUpperCase())}
+            placeholder="输入完整考试码" autoComplete="off" required />
+          <button className="btn-primary" disabled={locating}>{locating ? '定位中…' : '查找考试'}</button>
         </form>
-        <label className="filter-label">
-          筛选已分配任务
-          <input
-            type="search"
-            value={examCodeFilter}
-            onChange={(e) => setExamCodeFilter(e.target.value)}
-            placeholder="考试码或名称"
-          />
-        </label>
+        {error && <p className="form-error" role="alert">{error}</p>}
       </section>
-
+      <div className="task-toolbar">
+        <h2>已分配的考试 {!(loading || loadError) && <small>{filteredTasks.length} 场</small>}</h2>
+        <input type="search" aria-label="筛选已分配任务" value={examCodeFilter}
+          onChange={(e) => setExamCodeFilter(e.target.value)} placeholder="按名称或考试码筛选" />
+      </div>
       {loading ? (
-        <p>加载中…</p>
+        <p className="card empty" role="status">正在获取考试任务…</p>
+      ) : loadError ? (
+        <div className="card empty" role="alert">
+          <p>{loadError}</p>
+          <button className="btn-secondary" onClick={() => {
+            setLoading(true)
+            setLoadError('')
+            setRevision(revision + 1)
+          }}>重新加载</button>
+        </div>
       ) : filteredTasks.length === 0 ? (
-        <section className="card">
-          <p>{tasks.length === 0 ? '暂无考试任务' : '没有匹配的考试任务'}</p>
+        <section className="card empty" role="status">
+          {tasks.length === 0 ? '暂无考试任务' : (
+            <><p>没有匹配的考试任务</p>
+              <button className="btn-text" onClick={() => setExamCodeFilter('')}>清除筛选</button></>
+          )}
         </section>
       ) : (
         <ul className="task-list">
           {filteredTasks.map((task) => {
-            const { id, title, examCode, lifecycle } = task
+            const { id, title, examCode, lifecycle, activeAttemptId } = task
+            const active = activeAttemptId && !task.resultLocked && lifecycle !== 'cancelled'
+            const latest = task.latestAttemptId && !activeAttemptId
             return (
               <li key={id} className="card task-card">
-                <div className="task-info">
-                  <h2>{title || examCode}</h2>
-                  {lifecycle !== 'cancelled' && <p className="task-meta">考试码：{examCode || '—'}</p>}
-                  <FiveDomainStatus {...task} />
-                  {task.canStartNewAttempt && task.remainingAttempts > 0 && <p className="task-meta">可在电脑端开卷</p>}
-                  {task.attemptStatus === 'voided' && lifecycle !== 'cancelled' && (
-                    <p className="task-meta">上次作答已作废。{task.employeeVisibleReason}</p>
-                  )}
-                  {task.latestAttemptId && !task.activeAttemptId && (
-                    <Link to={`/attempts/${task.latestAttemptId}/result`}>查看最近一次作答结果</Link>
-                  )}
-                  {task.stopAttemptAt != null && (
-                    <p className="task-meta">停止开卷：{formatEnterpriseTime(String(task.stopAttemptAt))}</p>
-                  )}
+                <div className="task-heading">
+                  <h3>{title || '考试任务'}</h3>
+                  {lifecycle !== 'cancelled' && examCode && <span>考试码　{examCode}</span>}
                 </div>
-                <Link to={`/exams/${id}`} className="btn-primary btn-sm">
-                  查看详情
-                </Link>
+                <FiveDomainStatus {...task} />
+                {task.attemptStatus === 'voided' && lifecycle !== 'cancelled' && (
+                  <p className="form-error">上次作答已作废。{task.employeeVisibleReason}</p>
+                )}
+                <div className="task-actions">
+                  <div>
+                    {task.openStartAt && <p>开放时间　{formatEnterpriseTime(task.openStartAt)}</p>}
+                    {task.stopAttemptAt && <p>停止新开卷　{formatEnterpriseTime(task.stopAttemptAt)}</p>}
+                  </div>
+                  <div className="button-row">
+                    {latest && <Link to={`/attempts/${task.latestAttemptId}/result`}>查看最近一次作答结果</Link>}
+                    <Link className={active ? 'btn-primary' : 'btn-secondary'} to={`/exams/${id}`}>
+                      {active ? task.attemptStatus === 'submitting' ? '查看交卷进度' : '继续考试' : '查看详情'}
+                    </Link>
+                  </div>
+                </div>
               </li>
             )
           })}
         </ul>
       )}
-    </div>
+    </main>
   )
 }

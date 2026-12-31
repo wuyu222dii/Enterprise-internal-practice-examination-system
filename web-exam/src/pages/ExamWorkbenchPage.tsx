@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
-import { ApiError, apiFetch, newIdempotencyKey } from '../api/client'
-import { examCompatibility } from '../browserSupport'
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
+import { ApiError, apiFetch, getToken, newIdempotencyKey } from '../api/client'
+import ConfirmDialog from '../layout/ConfirmDialog'
+import '../App.css'
 
 interface QuestionOption {
   key: string
@@ -55,13 +56,18 @@ type SaveStatus = 'saving' | 'saved' | 'failed' | { conflict: string[] }
 
 interface PendingAnswer {
   answer: string[]
-  answerVersion: number
+  previous?: Promise<void>
+  editedAt: number
+  sentAt?: number
+  receivedAt?: number
   request?: Promise<void>
   timer?: number
   conflict?: boolean
+  retryOnRecovery?: boolean
 }
 
-const SAVE_DEBOUNCE_MS = 600
+// Single selections are final on click. Coalesce bursts of typing and multiple selections.
+const SAVE_DEBOUNCE_MS = 180
 
 function hasExpired(deadline: number) {
   return performance.now() >= deadline
@@ -70,6 +76,10 @@ function hasExpired(deadline: number) {
 export default function ExamWorkbenchPage() {
   const { attemptId } = useParams<{ attemptId: string }>()
   const navigate = useNavigate()
+  const { state } = useLocation()
+  const [loadedTitle, setLoadedTitle] = useState('')
+  const body = useRef<HTMLDivElement>(null)
+  const activeButton = useRef<HTMLButtonElement>(null)
   const [attempt, setAttempt] = useState<AttemptDetail | null>(null)
   const [paper, setPaper] = useState<Paper | null>(null)
   const [currentIndex, setCurrentIndex] = useState(0)
@@ -78,6 +88,7 @@ export default function ExamWorkbenchPage() {
   const [checking, setChecking] = useState(false)
   const [paused, setPaused] = useState(false)
   const [observing, setObserving] = useState(false)
+  const [offline, setOffline] = useState(!navigator.onLine)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -85,6 +96,8 @@ export default function ExamWorkbenchPage() {
   const [remainingSec, setRemainingSec] = useState<number | null>(null)
   const [observationSec, setObservationSec] = useState(0)
   const pending = useRef<Record<string, PendingAnswer>>({})
+  const confirmed = useRef(new Map<string, PendingAnswer>())
+  const firstEdit = useRef(true)
   const versions = useRef<Record<string, number>>({})
   const deadline = useRef(0)
   const [submitKey] = useState(newIdempotencyKey)
@@ -95,6 +108,44 @@ export default function ExamWorkbenchPage() {
   const readOnly = paused || observing || processing || submitting || checking || confirmSubmit
   const currentStatus = currentItem ? status[currentItem.itemId] : undefined
   const failed = items.filter(({ itemId }) => status[itemId] === 'failed' || typeof status[itemId] === 'object')
+
+  // Normal entries carry the title from the brief. A direct link should not delay loading the paper.
+  const examId = attempt?.examId
+  const examTitle = examId && state?.examId === examId ? state.examTitle : loadedTitle
+  useEffect(() => {
+    if (!examId || examTitle) return
+    const controller = new AbortController()
+    apiFetch<{ title: string }>(`/exams/${examId}`, { signal: controller.signal })
+      .then(({ data }) => { if (!controller.signal.aborted) setLoadedTitle(data.title) })
+      .catch(() => { /* Keep the generic header if the supplemental title is unavailable. */ })
+    return () => controller.abort()
+  }, [examId, examTitle])
+
+  useLayoutEffect(() => {
+    // Time only matching confirmations after React commits their visible status. Never record answers or IDs.
+    for (const [id, draft] of confirmed.current) {
+      if (status[id] !== 'saved' || draft.sentAt == null || draft.receivedAt == null) continue
+      performance.measure('exam.answer.confirmed', {
+        start: draft.editedAt,
+        detail: {
+          first: firstEdit.current,
+          waitMs: draft.sentAt - draft.editedAt,
+          requestMs: draft.receivedAt - draft.sentAt,
+          renderMs: performance.now() - draft.receivedAt,
+        },
+      })
+      firstEdit.current = false
+      confirmed.current.delete(id)
+    }
+  }, [status])
+
+  useLayoutEffect(() => {
+    const button = activeButton.current
+    const grid = button?.closest('ol')
+    if (button && grid && grid.scrollHeight > grid.clientHeight) {
+      button.scrollIntoView({ block: 'nearest' })
+    }
+  }, [currentIndex])
 
   const answeredSet = useMemo(() => {
     const set = new Set<string>()
@@ -185,22 +236,51 @@ export default function ExamWorkbenchPage() {
   }, [attempt, paused, observing, processing])
 
   useEffect(() => {
+    function warnBeforeLeaving(event: BeforeUnloadEvent) {
+      if (getToken() && Object.keys(pending.current).length && !hasExpired(deadline.current)) {
+        event.preventDefault()
+        event.returnValue = true
+      }
+    }
+    const disconnect = () => setOffline(true)
+    window.addEventListener('offline', disconnect)
+    window.addEventListener('beforeunload', warnBeforeLeaving)
+    return () => {
+      window.removeEventListener('offline', disconnect)
+      window.removeEventListener('beforeunload', warnBeforeLeaving)
+    }
+  }, [])
+
+  const retryOfflineAnswers = useEffectEvent(() => {
+    for (const [id, draft] of Object.entries(pending.current)) {
+      if (draft.retryOnRecovery && !draft.conflict && !draft.request) void persistAnswer(id)
+    }
+  })
+
+  useEffect(() => {
     if (!attemptId || loading || !attempt) return
     const controller = new AbortController()
     let polling = false
-    const timer = window.setInterval(async () => {
+    async function poll() {
       if (polling) return
       polling = true
       try {
         const { data } = await apiFetch<AttemptDetail>(`/attempts/${attemptId}`, { signal: controller.signal })
-        if (!controller.signal.aborted) applyDetail(data)
+        if (controller.signal.aborted) return
+        setOffline(false)
+        if (!applyDetail(data) || hasExpired(deadline.current)) return
+        // Revalidate the exam before sending offline drafts. A conflict always requires a choice.
+        retryOfflineAnswers()
       } catch {
-        // Keep the current state until the next successful poll.
+        if (!controller.signal.aborted) setOffline(true)
       } finally {
         polling = false
       }
-    }, paused || observing || processing ? 3000 : 10000)
+    }
+    const timer = window.setInterval(poll, paused || observing || processing ? 3000 : 10000)
+    window.addEventListener('online', poll)
     return () => {
+      window.removeEventListener('online', poll)
       window.clearInterval(timer)
       controller.abort()
     }
@@ -224,21 +304,26 @@ export default function ExamWorkbenchPage() {
   }
 
   async function writeAnswer(itemId: string, draft: PendingAnswer) {
-    const { answer, answerVersion } = draft
+    const { answer } = draft
+    const answerVersion = (versions.current[itemId] ?? 0) + 1
     try {
       try {
+        draft.sentAt = performance.now()
         const { data } = await apiFetch<Omit<ConfirmedAnswer, 'answer'>>(`/attempts/${attemptId}/answers/${itemId}`, {
           method: 'PUT',
+          signal: AbortSignal.timeout(10000),
           body: JSON.stringify({ answer, answerVersion }),
         })
-        if (data.saveStatus !== 'saved' || data.confirmedVersion !== answerVersion) throw new Error()
+        if (data.itemId !== itemId || data.saveStatus !== 'saved' || data.confirmedVersion !== answerVersion) throw new Error()
+        versions.current[itemId] = data.confirmedVersion
+        draft.receivedAt = performance.now()
       } catch (err) {
         if (!(err instanceof ApiError) || err.code !== 'ANS_VERSION_CONFLICT') throw err
         if (pending.current[itemId] !== draft) return
         const { data } = await apiFetch<AttemptDetail>(`/attempts/${attemptId}`)
         if (pending.current[itemId] !== draft || !applyDetail(data)) return
         const latest = data.confirmedAnswers?.find((a) => a.itemId === itemId)
-        if (!latest || latest.confirmedVersion < answerVersion) throw err
+        if (!latest || latest.saveStatus !== 'saved' || latest.confirmedVersion < answerVersion) throw err
         versions.current[itemId] = latest.confirmedVersion
         if (JSON.stringify(latest.answer) !== JSON.stringify(answer)) {
           draft.conflict = true
@@ -249,9 +334,13 @@ export default function ExamWorkbenchPage() {
       // A response for an earlier edit must never confirm the newer draft.
       if (pending.current[itemId] !== draft) return
       delete pending.current[itemId]
+      if (draft.receivedAt != null) confirmed.current.set(itemId, draft)
       mark(itemId, 'saved')
     } catch (err) {
       if (pending.current[itemId] !== draft) return
+      const disconnected = !navigator.onLine || err instanceof TypeError || (err instanceof DOMException && err.name === 'TimeoutError')
+      draft.retryOnRecovery = disconnected || (err instanceof ApiError && err.code === 'ATT_EXAM_PAUSED')
+      if (disconnected) setOffline(true)
       handleWriteError(err)
       mark(itemId, 'failed')
     } finally {
@@ -259,12 +348,22 @@ export default function ExamWorkbenchPage() {
     }
   }
 
-  function persistAnswer(itemId: string) {
+  function persistAnswer(itemId: string): Promise<void> | undefined {
     const draft = pending.current[itemId]
     if (!draft || draft.conflict) return
     window.clearTimeout(draft.timer)
     if (draft.request) return draft.request
+    // Advance from the last acknowledged write, never from the number of keystrokes.
+    if (draft.previous) {
+      draft.request = draft.previous.then(() => {
+        draft.request = undefined
+        if (pending.current[itemId] === draft) return persistAnswer(itemId)
+      })
+      draft.previous = undefined
+      return draft.request
+    }
     if (hasExpired(deadline.current)) {
+      draft.retryOnRecovery = true
       mark(itemId, 'failed')
       return
     }
@@ -275,13 +374,15 @@ export default function ExamWorkbenchPage() {
 
   function scheduleSave(itemId: string, answer: string[]) {
     if (readOnly || hasExpired(deadline.current)) return
-    window.clearTimeout(pending.current[itemId]?.timer)
-    const answerVersion = (versions.current[itemId] ?? 0) + 1
-    versions.current[itemId] = answerVersion
+    const previous = pending.current[itemId]
+    window.clearTimeout(previous?.timer)
+    confirmed.current.delete(itemId)
     pending.current[itemId] = {
       answer,
-      answerVersion,
-      timer: window.setTimeout(() => void persistAnswer(itemId), SAVE_DEBOUNCE_MS),
+      previous: previous?.request ?? previous?.previous,
+      editedAt: performance.now(),
+      timer: window.setTimeout(() => void persistAnswer(itemId),
+        currentItem?.type === 'multipleChoice' || currentItem?.type === 'essay' ? SAVE_DEBOUNCE_MS : 0),
     }
     setAnswers((prev) => ({ ...prev, [itemId]: answer }))
     mark(itemId, 'saving')
@@ -291,6 +392,14 @@ export default function ExamWorkbenchPage() {
   function handleMultipleToggle(itemId: string, key: string) {
     const current = answers[itemId] ?? []
     scheduleSave(itemId, current.includes(key) ? current.filter((k) => k !== key) : [...current, key].sort())
+  }
+
+  function goTo(index: number) {
+    setCurrentIndex(index)
+    if (body.current) {
+      body.current.scrollTop = 0
+      body.current.focus({ preventScroll: true })
+    }
   }
 
   async function handleSubmit() {
@@ -304,7 +413,7 @@ export default function ExamWorkbenchPage() {
     setChecking(false)
     const index = items.findIndex((item) => pending.current[item.itemId])
     if (index >= 0) {
-      setCurrentIndex(index)
+      goTo(index)
       return
     }
     if (!hasExpired(deadline.current)) setConfirmSubmit(true)
@@ -355,41 +464,18 @@ export default function ExamWorkbenchPage() {
       )
     }
 
-    if (item.type === 'multipleChoice') {
-      return (
-        <ul className="option-list">
-          {item.options.map((opt) => (
-            <li key={opt.key}>
-              <label className="option-label">
-                <input
-                  type="checkbox"
-                  checked={selected.includes(opt.key)}
-                  disabled={readOnly}
-                  onChange={() => handleMultipleToggle(item.itemId, opt.key)}
-                />
-                <span className="option-key">{opt.key}</span>
-                <span className="option-text">{opt.text}</span>
-              </label>
-            </li>
-          ))}
-        </ul>
-      )
-    }
-
+    const multiple = item.type === 'multipleChoice'
     return (
       <ul className="option-list">
         {item.options.map((opt) => (
           <li key={opt.key}>
             <label className="option-label">
-              <input
-                type="radio"
-                name={`q-${item.itemId}`}
-                checked={selected[0] === opt.key}
-                disabled={readOnly}
-                onChange={() => scheduleSave(item.itemId, [opt.key])}
-              />
+              <input type={multiple ? 'checkbox' : 'radio'} name={`q-${item.itemId}`}
+                checked={selected.includes(opt.key)} disabled={readOnly}
+                onChange={() => multiple ? handleMultipleToggle(item.itemId, opt.key) : scheduleSave(item.itemId, [opt.key])} />
               <span className="option-key">{opt.key}</span>
               <span className="option-text">{opt.text}</span>
+              {selected.includes(opt.key) && <span className="option-flag">已选</span>}
             </label>
           </li>
         ))}
@@ -397,203 +483,163 @@ export default function ExamWorkbenchPage() {
     )
   }
 
+  const saving = items.filter(({ itemId }) => status[itemId] === 'saving')
+  const unconfirmed = failed.length + saving.length
+  const saved = items.filter(({ itemId }) => answeredSet.has(itemId) && status[itemId] === 'saved').length
+  const unanswered = items.length - answeredSet.size
+  const itemTypes = { singleChoice: '单选题', multipleChoice: '多选题', trueFalse: '判断题', essay: '解答题' }
+  const blocked = submitting || processing || paused || observing
+
   return (
-    <div className="page workbench">
-      {paused && (
-        <div className="workbench-overlay" role="alertdialog" aria-modal="true">
-          <div className="overlay-card">
-            <h2>考试已暂停</h2>
-            <p>当前无法保存答案或交卷。请等待管理员确认补时后继续。</p>
-          </div>
-        </div>
-      )}
-      {observing && !paused && (
-        <div className="workbench-overlay" role="status">
-          <div className="overlay-card">
-            <h2>答题时间已到，正在确认平台运行状态</h2>
-            <p>当前为只读观察，尚未交卷。请不要关闭页面。</p>
-            {observationSec > 0 && (
-              <p className="overlay-timer">观察剩余 {observationSec} 秒</p>
+    <main className="workbench">
+      {blocked && (
+        <div className="workbench-overlay">
+          <section className="overlay-card" role="status">
+            {paused ? (
+              <>
+                <h2>考试已暂停</h2>
+                <p>现在不能保存答案或交卷。请保留本页，等待管理员确认补时。</p>
+              </>
+            ) : observing && !submitting && !processing ? (
+              <>
+                <h2>答题时间已到</h2>
+                <p>当前为只读观察，尚未交卷。系统正在确认平台运行状态，请不要关闭页面。</p>
+                {observationSec > 0 && <p className="timer" aria-live="off">观察剩余 {observationSec} 秒</p>}
+              </>
+            ) : (
+              <>
+                <h2>交卷处理中</h2>
+                <p>正在确认本次提交，请不要关闭页面。</p>
+              </>
             )}
-          </div>
+            {offline && <p className="form-error">连接中断，正在等待网络恢复。</p>}
+          </section>
         </div>
       )}
-      {confirmSubmit && !submitting && (
-        <div className="workbench-overlay" role="dialog" aria-modal="true">
-          <div className="overlay-card">
-            <h2>确认交卷</h2>
-            <p>
-              已答 {answeredSet.size} 题，未答 {Math.max(0, items.length - answeredSet.size)} 题。
-            </p>
-            <p>提交后不可再改答案。本次为第 {attempt?.attemptNumber ?? '—'} 次尝试。</p>
-            <div className="overlay-actions">
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={() => setConfirmSubmit(false)}
-              >
-                返回检查
-              </button>
-              <button type="button" className="btn-primary" onClick={() => void submit()}>
-                确认交卷
-              </button>
-            </div>
+      {confirmSubmit && !blocked && (
+        <ConfirmDialog title="确认交卷" onCancel={() => setConfirmSubmit(false)}>
+          <p>已答 {answeredSet.size} 题，未答 {unanswered} 题，未确认 {unconfirmed} 题。</p>
+          <p>这是第 {attempt?.attemptNumber ?? '—'} 次作答。提交后无法修改答案。</p>
+          <div className="overlay-actions">
+            <button className="btn-secondary" onClick={() => setConfirmSubmit(false)}>返回检查</button>
+            <button className="btn-primary" onClick={submit} disabled={unconfirmed > 0}>确认交卷</button>
           </div>
-        </div>
+        </ConfirmDialog>
       )}
-      {(submitting || processing) && (
-        <div className="workbench-overlay overlay-busy" role="status" aria-live="polite">
-          <div className="overlay-card">
-            <h2>交卷处理中</h2>
-            <p>正在提交本次作答，请不要关闭页面。</p>
-          </div>
+      <header className="paper-header" inert={blocked}>
+        <a href="/tasks" aria-label="返回任务列表" title="返回任务列表，考试计时继续">
+          <img src="/favicon.svg" alt="" width="28" height="28" />
+        </a>
+        <div className="paper-title">
+          <h1 title={examTitle}>{examTitle || '正式考试'}</h1>
+          {attempt && <span>第 {attempt.attemptNumber ?? '—'} 次作答　·　第 {currentItem?.order ?? '—'} / {items.length} 题</span>}
         </div>
-      )}
-
-      <header className="page-header with-actions">
-        <div>
-          <h1>考试作答</h1>
-          <p className="page-desc">EX-04 答题工作台</p>
-        </div>
-        <div
-          className={['timer', timerUrgent ? 'timer-urgent' : ''].filter(Boolean).join(' ')}
-          aria-label="剩余时间"
-        >
-          {remainingSec !== null ? formatTime(remainingSec) : '--:--'}
-        </div>
-      </header>
-
-      {error && <p className="form-error">{error}</p>}
-      {failed.length > 0 && (
-        <p className="form-error" role="alert">
-          以下题目尚未确认，请点击题号处理后再交卷。
-          {failed.map((item) => (
-            <button key={item.itemId} type="button" className="btn-text" onClick={() => setCurrentIndex(items.indexOf(item))}>
-              第 {item.order} 题
+        <div className="save-summary" role="status">
+          {failed.length ? (
+            <button className="save-warning" onClick={() => goTo(items.indexOf(failed[0]))}>
+              第 {failed[0].order} 题{typeof status[failed[0].itemId] === 'object' ? '答案冲突' : '保存失败'}
+              {failed.length > 1 && `（共 ${failed.length} 题）`} · 返回处理
             </button>
-          ))}
-        </p>
+          ) : saving.length ? (
+            <button className="btn-text" onClick={() => goTo(items.indexOf(saving[0]))}>{saving.length} 题保存中…</button>
+          ) : paper && (Object.keys(status).length ? <span className="saved">✓ 所有修改已保存</span> : '尚未作答')}
+        </div>
+        <div className={timerUrgent ? 'timer urgent' : 'timer'} role="timer">
+          <span>{paused ? '计时已暂停' : '剩余时间'}</span>
+          <strong>{remainingSec !== null ? formatTime(remainingSec) : '--:--'}</strong>
+        </div>
+        <button className="btn-primary" onClick={handleSubmit}
+          disabled={blocked || checking || !items.length}>{checking ? '确认保存中…' : '交卷'}</button>
+      </header>
+      {error && <p className="form-error" role="alert">{error}</p>}
+      {offline && !blocked && (
+        <p className="form-error" role="alert">网络或考试服务暂时不可用，计时继续。请保留本页，重连后将核对待保存答案。</p>
       )}
-      {!examCompatibility().ok && (
-        <p className="compat-banner risk">当前浏览器或视口不符合开卷要求。在途考试可继续作答，但不保证版面完整。</p>
+      {loading && <p className="empty" role="status">正在加载试卷…</p>}
+      {!loading && !paper && !blocked && (
+        <div className="empty">
+          <button className="btn-secondary" onClick={() => window.location.reload()}>重新加载</button>
+          <Link to="/tasks">返回任务列表</Link>
+        </div>
       )}
-      {loading && <p>加载中…</p>}
-
       {attempt && paper && (
-        <div className={readOnly ? 'workbench-layout is-disabled' : 'workbench-layout'}>
-          <main className="workbench-main">
-            {currentItem ? (
-              <section className="card question-card">
+        <div className="workbench-layout" inert={blocked}>
+          {currentItem ? (
+            <section className="card question-card" aria-label="当前试题">
+              <div className="question-body" tabIndex={-1} ref={body}>
                 <div className="question-meta">
-                  <span>第 {currentItem.order} 题</span>
-                  <span className="question-type">
-                    {currentItem.type === 'singleChoice' && '单选题'}
-                    {currentItem.type === 'multipleChoice' && '多选题'}
-                    {currentItem.type === 'trueFalse' && '判断题'}
-                    {currentItem.type === 'essay' && '解答题'}
-                  </span>
+                  <strong>{itemTypes[currentItem.type]}</strong>
                   <span>{currentItem.score} 分</span>
-                  {currentStatus === 'saving' && <span className="save-indicator">保存中…</span>}
-                  {currentStatus === 'saved' && <span className="save-indicator">已保存</span>}
-                  {currentStatus === 'failed' && (
-                    <button type="button" className="btn-text" disabled={readOnly} onClick={() => void persistAnswer(currentItem.itemId)}>
-                      保存失败，重试保存
-                    </button>
-                  )}
+                  <div role="status">
+                    {currentStatus === 'saving' && '本题保存中…'}
+                    {currentStatus === 'saved' && <span className="saved">✓ 本题已保存</span>}
+                    {currentStatus === 'failed' && (
+                      <button className="save-warning" disabled={readOnly} onClick={() => void persistAnswer(currentItem.itemId)}>
+                        保存失败，重试保存
+                      </button>
+                    )}
+                  </div>
                 </div>
                 {typeof currentStatus === 'object' && (
-                  <div className="form-error">
-                    <p>其他页面已更新本题答案。服务器已保存 {currentStatus.conflict.join(', ') || '未作答'}。下方保留了本页答案。</p>
-                    <button type="button" className="btn-text" disabled={readOnly} onClick={() => {
-                      const id = currentItem.itemId
-                      const latest = currentStatus.conflict
-                      setAnswers((prev) => ({ ...prev, [id]: latest }))
-                      delete pending.current[id]
-                      mark(id, 'saved')
-                    }}>使用已保存答案</button>
-                    <button type="button" className="btn-text" disabled={readOnly} onClick={() => scheduleSave(currentItem.itemId, answers[currentItem.itemId])}>
-                      保存本页答案
-                    </button>
+                  <div className="conflict" role="alert">
+                    <strong>其他页面已修改本题，请选择要保留的答案。</strong>
+                    <p>服务器已保存　{currentStatus.conflict.join('、') || '未作答'}</p>
+                    <p>本页答案　{answers[currentItem.itemId]?.join('、') || '未作答'}</p>
+                    <div className="button-row">
+                      <button className="btn-secondary" disabled={readOnly} onClick={() => {
+                        const id = currentItem.itemId
+                        setAnswers((prev) => ({ ...prev, [id]: currentStatus.conflict }))
+                        delete pending.current[id]
+                        mark(id, 'saved')
+                      }}>使用已保存答案</button>
+                      <button className="btn-secondary" disabled={readOnly} onClick={() => scheduleSave(currentItem.itemId, answers[currentItem.itemId])}>
+                        保存本页答案
+                      </button>
+                    </div>
                   </div>
                 )}
                 <h2 className="question-stem">{currentItem.stem}</h2>
-                {renderOptions(currentItem)}
-                <div className="question-nav">
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    disabled={currentIndex === 0}
-                    onClick={() => setCurrentIndex((i) => i - 1)}
-                  >
-                    上一题
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    disabled={currentIndex >= items.length - 1}
-                    onClick={() => setCurrentIndex((i) => i + 1)}
-                  >
-                    下一题
-                  </button>
-                </div>
-              </section>
-            ) : (
-              <section className="card">
-                <p>试卷无题目</p>
-              </section>
-            )}
-
-            <div className="workbench-actions">
-              <button
-                type="button"
-                className="btn-primary"
-                onClick={handleSubmit}
-                disabled={readOnly || !items.length}
-              >
-                {checking ? '正在确认保存…' : '交卷'}
-              </button>
-            </div>
-            <p>
-              <Link to="/tasks">返回任务列表</Link>
-            </p>
-          </main>
-
-          <aside className="answer-card" aria-label="答题卡">
-            <h2>答题卡</h2>
-            <p className="answer-card-summary">
-              已答 {answeredSet.size} / {items.length}
-            </p>
+                <fieldset disabled={typeof currentStatus === 'object'} key={currentItem.itemId}>
+                  {renderOptions(currentItem)}
+                </fieldset>
+              </div>
+              <div className="question-nav">
+                <button className="btn-secondary" disabled={!currentIndex || readOnly}
+                  onClick={() => goTo(currentIndex - 1)}>←　上一题</button>
+                <button className="btn-primary" disabled={currentIndex >= items.length - 1 || readOnly}
+                  onClick={() => goTo(currentIndex + 1)}>下一题　→</button>
+              </div>
+            </section>
+          ) : <p className="card">试卷无题目</p>}
+          <aside className="card answer-card" aria-label="答题卡">
+            <header><h2>答题卡</h2><span>已答 {answeredSet.size} / {items.length}</span></header>
+            <progress max={items.length || 1} value={answeredSet.size} aria-label="作答进度" />
             <ol className="answer-card-grid">
               {items.map((item, idx) => {
                 const answered = answeredSet.has(item.itemId)
                 const isCurrent = idx === currentIndex
                 const state = status[item.itemId]
                 const needsRetry = state === 'failed' || typeof state === 'object'
-                const label = needsRetry ? '保存失败' : state === 'saving' ? '保存中' : answered ? '已答' : '未答'
+                const label = typeof state === 'object' ? '答案冲突' : needsRetry ? '保存失败' : state === 'saving' ? '保存中' : answered ? '已答' : '未答'
                 return (
                   <li key={item.itemId}>
-                    <button
-                      type="button"
-                      className={[
-                        'answer-card-btn',
-                        answered ? 'answered' : '',
-                        isCurrent ? 'current' : '',
-                      ]
-                        .filter(Boolean)
-                        .join(' ')}
-                      aria-current={isCurrent ? 'step' : undefined}
-                      aria-label={`第 ${item.order} 题，${label}`}
-                      onClick={() => setCurrentIndex(idx)}
-                    >
-                      {item.order}{needsRetry ? ' !' : state === 'saving' ? ' …' : answered ? ' ✓' : ''}
+                    <button ref={isCurrent ? activeButton : null} className={'answer-card-btn' + (answered ? ' answered' : '') + (needsRetry ? ' failed' : '')}
+                      aria-current={isCurrent ? 'step' : undefined} aria-label={`第 ${item.order} 题，${label}`}
+                      title={label} onClick={() => goTo(idx)}>
+                      {item.order}<span aria-hidden="true">{needsRetry ? '!' : state === 'saving' ? '…' : answered ? '✓' : ''}</span>
                     </button>
                   </li>
                 )
               })}
             </ol>
+            <div className="legend">
+              <span>✓ 已确认 {saved}</span>
+              <span className={unconfirmed ? 'warning' : ''}>! 待确认 {unconfirmed}</span>
+              <span>□ 未答 {unanswered}</span>
+            </div>
           </aside>
         </div>
       )}
-    </div>
+    </main>
   )
 }

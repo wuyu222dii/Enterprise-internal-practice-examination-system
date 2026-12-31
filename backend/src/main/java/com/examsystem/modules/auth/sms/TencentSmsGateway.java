@@ -1,9 +1,6 @@
 package com.examsystem.modules.auth.sms;
 
 import com.examsystem.common.JsonHelper;
-import com.examsystem.common.LogSanitizer;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
@@ -27,7 +24,6 @@ import java.util.Map;
 @ConditionalOnProperty(name = "exam.sms.provider", havingValue = "tencent")
 public class TencentSmsGateway implements SmsGateway {
 
-    private static final Logger log = LoggerFactory.getLogger(TencentSmsGateway.class);
     private static final HttpClient HTTP = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(5))
             .build();
@@ -39,6 +35,7 @@ public class TencentSmsGateway implements SmsGateway {
     private final String sdkAppId;
     private final String signName;
     private final String templateId;
+    private final String region;
 
     public TencentSmsGateway(
             @Value("${exam.sms.webhook-url:}") String webhookUrl,
@@ -46,7 +43,8 @@ public class TencentSmsGateway implements SmsGateway {
             @Value("${exam.sms.tencent.secret-key:}") String secretKey,
             @Value("${exam.sms.tencent.sdk-app-id:}") String sdkAppId,
             @Value("${exam.sms.tencent.sign-name:}") String signName,
-            @Value("${exam.sms.tencent.template-id:}") String templateId
+            @Value("${exam.sms.tencent.template-id:}") String templateId,
+            @Value("${EXAM_SMS_TENCENT_REGION:ap-guangzhou}") String region
     ) {
         this.webhookUrl = webhookUrl;
         this.secretId = secretId;
@@ -54,6 +52,7 @@ public class TencentSmsGateway implements SmsGateway {
         this.sdkAppId = sdkAppId;
         this.signName = signName;
         this.templateId = templateId;
+        this.region = region;
     }
 
     @Override
@@ -61,13 +60,14 @@ public class TencentSmsGateway implements SmsGateway {
         if (SmsWebhookClient.send(webhookUrl, phone, purpose, code)) {
             return;
         }
-        if (isBlank(secretId) || isBlank(secretKey) || isBlank(sdkAppId) || isBlank(signName) || isBlank(templateId)) {
+        if (isBlank(secretId) || isBlank(secretKey) || isBlank(sdkAppId) || isBlank(signName)
+                || isBlank(templateId) || isBlank(region)) {
             throw new IllegalStateException(
                     "Tencent SMS is not configured. Set exam.sms.tencent.* or EXAM_SMS_WEBHOOK_URL.");
         }
         try {
             String payload = JsonHelper.toJson(Map.of(
-                    "PhoneNumberSet", List.of(phone),
+                    "PhoneNumberSet", List.of("+86" + phone),
                     "SmsSdkAppId", sdkAppId,
                     "SignName", signName,
                     "TemplateId", templateId,
@@ -91,7 +91,7 @@ public class TencentSmsGateway implements SmsGateway {
             HttpRequest request = HttpRequest.newBuilder(URI.create("https://sms.tencentcloudapi.com"))
                     .timeout(Duration.ofSeconds(8))
                     .header("Content-Type", "application/json; charset=utf-8")
-                    .header("Host", "sms.tencentcloudapi.com")
+                    .header("X-TC-Region", region)
                     .header("X-TC-Action", "SendSms")
                     .header("X-TC-Version", "2021-01-11")
                     .header("X-TC-Timestamp", String.valueOf(timestamp))
@@ -99,14 +99,12 @@ public class TencentSmsGateway implements SmsGateway {
                     .POST(HttpRequest.BodyPublishers.ofString(payload))
                     .build();
             HttpResponse<String> response = HTTP.send(request, HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() >= 300) {
-                log.warn("Tencent SMS HTTP {} phone={}", response.statusCode(), LogSanitizer.maskPhone(phone));
-                throw new IllegalStateException("Tencent SMS rejected the request");
-            }
+            SmsReceipt.TENCENT.check(response.statusCode(), response.body());
         } catch (IllegalStateException e) {
             throw e;
         } catch (Exception e) {
-            throw new IllegalStateException("Tencent SMS send failed: " + e.getMessage(), e);
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+            throw new IllegalStateException("SMS provider unavailable");
         }
     }
 

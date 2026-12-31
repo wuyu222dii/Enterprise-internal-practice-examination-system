@@ -134,7 +134,8 @@ public class OutageService {
     // Authenticated test fixture only. Live impact facts are supplied exclusively by the health probe.
     private void requireInjection() {
         requireOutageAuthorized();
-        if (!environment.matchesProfiles("local", "test")) {
+        if (environment.getActiveProfiles().length == 0 || java.util.Arrays.stream(environment.getActiveProfiles())
+                .anyMatch(profile -> !"local".equals(profile) && !"test".equals(profile))) {
             throw BusinessException.of(ErrorCode.OPS_NOT_AUTHORIZED, "正式环境仅允许系统监控触发故障", 403);
         }
     }
@@ -155,8 +156,8 @@ public class OutageService {
     }
 
     @Transactional
-    public void monitorFailure(Instant start, boolean recovered) {
-        detectAndPause(List.of(), start, "核心服务数据库健康检查失败", recovered, "auto");
+    public void monitorFailure(Instant start) {
+        detectAndPause(List.of(), start, "核心考试流程不可用", false, "auto");
     }
 
     private Map<String, Object> detectAndPause(List<String> requested, Instant start, String reason,

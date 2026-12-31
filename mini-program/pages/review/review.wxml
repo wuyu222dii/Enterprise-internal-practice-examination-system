@@ -1,29 +1,21 @@
 <view class="page">
   <view class="header">
     <view class="header-title">{{title}}</view>
+    <view class="score" wx:if="{{scoreText}}">{{scoreText}}</view>
     <view class="header-sub">{{subtitle}}</view>
-    <view class="header-sub" wx:if="{{scoreText}}">{{scoreText}}</view>
   </view>
-  <view class="body">
-    <view wx:if="{{loading}}" class="stub">加载中…</view>
-    <view wx:if="{{error}}" class="error">{{error}}</view>
-    <view wx:if="{{abandoned}}" class="card">
-      <view class="card-title">已放弃</view>
-      <view class="card-meta">本次模拟不生成评分，也无法查看逐题解析。</view>
+  <view class="stub" wx:if="{{loading}}">正在核对结果…</view>
+  <view class="error" wx:if="{{error}}">{{error}}<button wx:if="{{id}}" bindtap="onShow">重试</button></view>
+  <view wx:for="{{items}}" wx:key="itemId" class="card">
+    <view class="row">
+      <text class="field-label">第 {{item.order}} 题</text>
+      <text wx:if="{{item.isCorrect === true || item.isCorrect === false}}" class="tag {{item.isCorrect ? 'good' : 'warn'}}">{{item.isCorrect ? '正确' : '错误'}}</text>
     </view>
-    <view wx:for="{{items}}" wx:key="itemId" class="card review-item">
-      <view class="review-head">
-        <text>第 {{item.order}} 题</text>
-        <text wx:if="{{item.isCorrect != null}}" class="{{item.isCorrect ? 'result-pass' : 'result-fail'}}">
-          {{item.isCorrect ? '正确' : '错误'}}
-        </text>
-      </view>
-      <view wx:if="{{item.categoryName || item.knowledgePointName}}" class="card-meta">{{item.categoryName || ''}} {{item.knowledgePointName || ''}}</view>
-      <view class="stem">{{item.stem}}</view>
-      <view class="review-line" wx:if="{{item.userAnswerText}}">你的答案：{{item.userAnswerText}}</view>
-      <view class="review-line" wx:if="{{item.standardAnswerText}}">参考答案：{{item.standardAnswerText}}</view>
-      <view class="review-line" wx:if="{{item.explanation}}">解析：{{item.explanation}}</view>
-    </view>
-    <button class="btn-primary" bindtap="onBack">返回</button>
+    <view wx:if="{{item.categoryName || item.knowledgePointName}}" class="card-meta">{{item.categoryName}} {{item.knowledgePointName}}</view>
+    <view class="stem">{{item.stem}}</view>
+    <view class="answer" wx:if="{{item.userAnswerText}}"><text>你的答案</text>{{item.userAnswerText}}</view>
+    <view class="answer" wx:if="{{item.standardAnswerText}}"><text>参考答案</text>{{item.standardAnswerText}}</view>
+    <view class="explain" wx:if="{{item.explanation}}"><view class="field-label">解析</view>{{item.explanation}}</view>
   </view>
+  <button bindtap="onBack">返回</button>
 </view>

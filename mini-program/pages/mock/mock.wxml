@@ -1,43 +1,42 @@
 <view class="page">
   <view class="header">
-    <view class="header-title">模拟考试</view>
-    <view class="header-sub">固定试卷 · 计时作答 · 不计入正式成绩</view>
+    <view class="header-title">计时模拟</view>
+    <view class="header-sub">开始后试卷固定，交卷后可复盘，不计入正式成绩。</view>
   </view>
-  <view class="body">
-    <view wx:if="{{loading}}" class="stub">加载中…</view>
-    <view wx:if="{{error}}" class="error">{{error}}</view>
-
-    <view wx:if="{{activeAttempt}}" class="continue-card" bindtap="onContinue">
-      <view>
-        <view class="continue-title">继续进行中的模拟</view>
-        <view class="continue-meta">{{activeAttempt.questionCount}} 题 · {{activeAttempt.durationMinutes}} 分钟</view>
+  <view wx:if="{{loading}}" class="stub">正在核对模拟进度…</view>
+  <view wx:if="{{error}}" class="error">{{error}}<button wx:if="{{failed}}" bindtap="loadData">重新加载</button></view>
+  <block wx:if="{{!loading && !failed}}">
+    <view wx:if="{{activeAttempt}}" class="card">
+      <view class="row">
+        <text class="card-title">尚有一场模拟</text><text class="tag">计时中</text>
       </view>
-      <text class="chevron">›</text>
+      <view class="card-meta">{{activeAttempt.questionCount}} 题 · 限时 {{activeAttempt.durationMinutes}} 分钟</view>
+      <button class="btn-primary" bindtap="onContinue">继续模拟</button>
     </view>
-
-    <view wx:if="{{!loading && banks.length === 0}}" class="card">
+    <view wx:elif="{{!banks.length}}" class="card">
       <view class="card-title">暂无开放模拟的题库</view>
       <view class="card-meta">请联系管理员开放模拟题库</view>
     </view>
-
-    <view wx:if="{{banks.length > 0 && !activeAttempt}}" class="card">
+    <view wx:else class="card">
       <view class="field">
-        <text class="field-label">选择题库</text>
-        <picker mode="selector" range="{{banks}}" range-key="name" bindchange="onBankChange">
-          <view class="field-input picker-value">{{selectedBankName || '请选择题库'}}</view>
+        <view class="field-label">题库</view>
+        <picker range="{{banks}}" range-key="name" value="{{bankIndex}}" disabled="{{starting}}" bindchange="onBankChange">
+          <view class="field-input picker-value">{{selectedBankName}}</view>
+        </picker>
+        <view class="card-meta">可用 {{availableCount}} 题</view>
+      </view>
+      <view class="field">
+        <view class="field-label">题量</view>
+        <picker range="{{countLabels}}" value="{{countIndex}}" disabled="{{starting || !questionCount}}" bindchange="onCountChange">
+          <view class="field-input picker-value">{{questionCount ? questionCount + ' 题' : '不足 10 题，请切换题库'}}</view>
         </picker>
       </view>
       <view class="field">
-        <text class="field-label">题量</text>
-        <picker mode="selector" range="{{countLabels}}" value="{{countIndex}}" disabled="{{!questionCount}}" bindchange="onCountChange">
-          <view class="field-input picker-value">{{questionCount ? questionCount + ' 题' : '可用 ' + availableCount + ' 题，不足 10 题'}}</view>
-        </picker>
-      </view>
-      <view class="field">
-        <text class="field-label">时长</text>
-        <input class="field-input" type="number" value="{{durationMinutes}}" placeholder="10 至 180 分钟" bindinput="onDurationChange" />
+        <view class="field-label">作答时长（分钟）</view>
+        <input class="field-input" type="number" value="{{durationMinutes}}" disabled="{{starting}}" placeholder="10 至 180" bindinput="onDurationChange"/>
+        <view class="card-meta">请输入 10 至 180 的整数</view>
       </view>
       <button class="btn-primary" loading="{{starting}}" disabled="{{starting || !questionCount}}" bindtap="onStart">开始模拟</button>
     </view>
-  </view>
+  </block>
 </view>

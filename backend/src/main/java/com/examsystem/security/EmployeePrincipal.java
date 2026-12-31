@@ -1,5 +1,6 @@
 package com.examsystem.security;
 
+import com.examsystem.modules.auth.SessionService.Session;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.userdetails.UserDetails;
@@ -10,7 +11,7 @@ import java.util.List;
 
 public class EmployeePrincipal implements UserDetails {
 
-    private final String employeeId;
+    private final Session session;
     private final String employeeNo;
     private final String displayName;
     private final boolean admin;
@@ -20,7 +21,7 @@ public class EmployeePrincipal implements UserDetails {
     private final String sessionToken;
 
     public EmployeePrincipal(
-            String employeeId,
+            Session session,
             String employeeNo,
             String displayName,
             boolean admin,
@@ -29,7 +30,7 @@ public class EmployeePrincipal implements UserDetails {
             boolean accountEnabled,
             String sessionToken
     ) {
-        this.employeeId = employeeId;
+        this.session = session;
         this.employeeNo = employeeNo;
         this.displayName = displayName;
         this.admin = admin;
@@ -40,7 +41,11 @@ public class EmployeePrincipal implements UserDetails {
     }
 
     public String getEmployeeId() {
-        return employeeId;
+        return session.employeeId();
+    }
+
+    public Session session() {
+        return session;
     }
 
     public String getEmployeeNo() {
@@ -87,7 +92,7 @@ public class EmployeePrincipal implements UserDetails {
 
     @Override
     public String getUsername() {
-        return employeeId;
+        return session.employeeId();
     }
 
     @Override

@@ -18,6 +18,7 @@ import com.examsystem.modules.auth.dto.SmsVerifyResponse;
 import com.examsystem.modules.auth.dto.UnbindMiniProgramRequest;
 import com.examsystem.modules.organization.entity.Employee;
 import com.examsystem.modules.organization.repository.EmployeeRepository;
+import com.examsystem.security.AuthenticationPolicy;
 import com.examsystem.security.EmployeePrincipal;
 import com.examsystem.security.SecurityUtils;
 import org.springframework.beans.factory.annotation.Value;
@@ -43,6 +44,7 @@ public class AuthService {
     private final PasswordEncoder passwordEncoder;
     private final AuditService auditService;
     private final WechatOpenIdResolver wechatOpenIdResolver;
+    private final AuthenticationPolicy policy;
     private final String dummyHash;
     private final int maxFailedAttempts;
     private final int lockDurationMinutes;
@@ -55,6 +57,7 @@ public class AuthService {
             PasswordEncoder passwordEncoder,
             AuditService auditService,
             WechatOpenIdResolver wechatOpenIdResolver,
+            AuthenticationPolicy policy,
             @Value("${exam.security.max-failed-attempts:5}") int maxFailedAttempts,
             @Value("${exam.security.lock-duration-minutes:15}") int lockDurationMinutes
     ) {
@@ -66,6 +69,7 @@ public class AuthService {
         this.dummyHash = passwordEncoder.encode(UUID.randomUUID().toString());
         this.auditService = auditService;
         this.wechatOpenIdResolver = wechatOpenIdResolver;
+        this.policy = policy;
         this.maxFailedAttempts = maxFailedAttempts;
         this.lockDurationMinutes = lockDurationMinutes;
     }
@@ -76,7 +80,7 @@ public class AuthService {
         boolean matches = passwordEncoder.matches(request.password(),
                 employee == null ? dummyHash : employee.getPasswordHash());
         Instant now = Instant.now();
-        if (employee == null || !"active".equals(employee.getStatus())
+        if (employee == null || !"active".equals(employee.getStatus()) || policy.demoPassword(request.password())
                 || (employee.getLockedUntil() != null && employee.getLockedUntil().isAfter(now)) || !matches) {
             if (employee != null && "active".equals(employee.getStatus())
                     && (employee.getLockedUntil() == null || !employee.getLockedUntil().isAfter(now))) {
@@ -85,19 +89,24 @@ public class AuthService {
             throw BusinessException.of(ErrorCode.AUTH_INVALID_CREDENTIALS, "工号或密码错误，或账号暂不可用", 401);
         }
         employee.clearLoginFailures();
+        if ("adminWeb".equals(request.clientType()) && !employee.isAdmin()) {
+            throw BusinessException.of(ErrorCode.SEC_FORBIDDEN, "需要管理员权限", 403);
+        }
+        String openId = "miniProgram".equals(request.clientType()) ? wechatOpenIdResolver.resolve(request.code()) : null;
+        SessionService.Session session = SessionService.Session.fromLogin(employee.getId(), request.clientType(), openId);
         String token = "sess_" + UUID.randomUUID();
-        sessionService.storeSession(token, employee.getId());
-        return new LoginResponse(toSessionDto(employee), token);
+        sessionService.storeSession(token, session);
+        return new LoginResponse(toSessionDto(employee, session), token);
     }
 
     // Called outside the account transaction, so neither the audit append nor a delay holds an employee lock.
-    public void auditLoginFailure(String employeeNo) {
+    public void auditLoginFailure(String employeeNo, ErrorCode cause) {
         Employee target = employeeRepository.findByEmployeeNo(employeeNo.trim()).orElse(null);
         String reason = target == null ? "凭据不匹配" : !"active".equals(target.getStatus()) ? "账号停用"
                 : target.getLockedUntil() != null && target.getLockedUntil().isAfter(Instant.now())
                 ? "账号锁定" : "凭据不匹配";
         auditService.logAs(null, "anonymous", "auth.login", "Employee", target == null ? null : target.getId(),
-                "failure", reason);
+                "failure", cause == ErrorCode.AUTH_INVALID_CREDENTIALS ? reason : cause.name());
     }
 
     public void auditLoginSuccess(SessionDto session) {
@@ -112,7 +121,7 @@ public class AuthService {
         }
         Employee employee = employeeRepository.findById(principal.getEmployeeId())
                 .orElseThrow(() -> BusinessException.of(ErrorCode.AUTH_SESSION_EXPIRED, "会话已过期", 401));
-        return toSessionDto(employee);
+        return toSessionDto(employee, principal.session());
     }
 
     @Transactional
@@ -165,9 +174,13 @@ public class AuthService {
     }
 
     public SmsVerifyResponse verifySms(SmsVerifyRequest request) {
-        String target = activePhoneOwner(request.phone());
+        String target = null;
         SmsVerificationService.VerificationResult result;
         try {
+            if (!"resetPassword".equals(request.purpose())) {
+                assertArchivePhoneMatches(request.phone());
+            }
+            target = activePhoneOwner(request.phone());
             result = smsVerificationService.verifyCode(request.phone(), request.code(), request.purpose(), target);
         } catch (BusinessException ex) {
             auditSms("sms.verify", target, "failure", request.purpose());
@@ -180,6 +193,7 @@ public class AuthService {
     private String activePhoneOwner(String phone) {
         return employeeRepository.findByPhoneLookup(fieldCipher.phoneIndex(phone))
                 .filter(employee -> "active".equals(employee.getStatus()))
+                .filter(employee -> !policy.demoPhone(employee.getId(), phone))
                 .map(Employee::getId).orElse(null);
     }
 
@@ -193,6 +207,7 @@ public class AuthService {
     @Transactional
     public SessionDto passwordReset(PasswordResetRequest request) {
         Employee employee = employeeRepository.findLockedByEmployeeNo(request.employeeNo().trim())
+                .filter(target -> !policy.demoPhone(target.getId(), target.getPhone()))
                 .filter(target -> "active".equals(target.getStatus())).orElse(null);
         smsVerificationService.consumeVerificationToken(request.verificationToken(),
                 employee == null ? null : employee.getPhone(), "resetPassword", employee == null ? null : employee.getId());
@@ -204,7 +219,7 @@ public class AuthService {
         employee.setMustChangePassword(false);
         employee.clearLoginFailures();
         sessionService.invalidateAllSessions(employee.getId());
-        return toSessionDto(employee);
+        return toSessionDto(employee, null);
     }
 
     public void auditReset(SessionDto session) {
@@ -229,6 +244,9 @@ public class AuthService {
         smsVerificationService.consumeVerificationToken(request.verificationToken(), employee.getPhone(),
                 "bindMiniProgram", employee.getId());
         String openId = wechatOpenIdResolver.resolve(request.code());
+        if (!principal.session().matchesWechat(openId)) {
+            throw BusinessException.of(ErrorCode.AUTH_WECHAT_REQUIRED, "当前微信身份已变更，请重新登录", 403);
+        }
         if (openId.equals(employee.getMiniProgramOpenId())) {
             return;
         }
@@ -284,25 +302,30 @@ public class AuthService {
     }
 
     public Map<String, Object> resolveOpenId(ResolveOpenIdRequest request) {
-        SecurityUtils.requirePrincipal();
-        return Map.of("openId", wechatOpenIdResolver.resolve(request.code()));
+        EmployeePrincipal principal = SecurityUtils.requirePrincipal();
+        String openId = wechatOpenIdResolver.resolve(request.code());
+        if (!principal.session().matchesWechat(openId)) {
+            throw BusinessException.of(ErrorCode.AUTH_WECHAT_REQUIRED, "当前微信身份已变更，请重新登录", 403);
+        }
+        return Map.of("openId", openId);
     }
 
     private void validatePasswordPolicy(String password, String employeeNo, String phone) {
         PasswordPolicy.validate(password, employeeNo, phone);
-        if (Set.of("password1", "password123", "password123!", "qwerty123", "abc12345", "12345678a!",
+        if (policy.demoPassword(password) || Set.of("password1", "password123", "password123!", "qwerty123", "abc12345", "12345678a!",
                 "welcome1", "welcome123", "p@ssw0rd", "admin123", "admin@123").contains(password.toLowerCase(Locale.ROOT))) {
             throw BusinessException.of(ErrorCode.AUTH_PASSWORD_POLICY_VIOLATION, "请勿使用常见弱口令", 422);
         }
     }
 
-    private SessionDto toSessionDto(Employee employee) {
+    private SessionDto toSessionDto(Employee employee, SessionService.Session session) {
+        boolean admin = employee.isAdmin() && (session == null || "adminWeb".equals(session.clientType()));
         List<String> roles = new ArrayList<>();
         roles.add("employee");
-        if (employee.isAdmin()) {
+        if (admin) {
             roles.add("admin");
         }
-        if (employee.isHasOutageDisposition()) {
+        if (admin && employee.isHasOutageDisposition()) {
             roles.add("outageDisposition");
         }
         return new SessionDto(
@@ -310,10 +333,11 @@ public class AuthService {
                 employee.getEmployeeNo(),
                 employee.getDisplayName(),
                 roles,
-                employee.isAdmin(),
-                employee.isHasOutageDisposition(),
+                admin,
+                admin && employee.isHasOutageDisposition(),
                 employee.isMustChangePassword(),
                 employee.getMiniProgramOpenId() != null && !employee.getMiniProgramOpenId().isBlank(),
+                session != null && session.matchesWechat(employee.getMiniProgramOpenId()),
                 maskPhone(employee.getPhone())
         );
     }
@@ -323,9 +347,13 @@ public class AuthService {
         if (principal == null) {
             throw BusinessException.of(ErrorCode.AUTH_SESSION_EXPIRED, "会话已过期", 401);
         }
+        if (!"miniProgram".equals(principal.session().clientType()) || principal.isMustChangePassword()) {
+            throw BusinessException.of(ErrorCode.SEC_FORBIDDEN, "请在小程序完成首次改密后操作", 403);
+        }
         Employee employee = employeeRepository.findById(principal.getEmployeeId())
                 .orElseThrow(() -> BusinessException.of(ErrorCode.AUTH_SESSION_EXPIRED, "会话已过期", 401));
-        if (employee.getPhone() == null || employee.getPhone().isBlank()) {
+        if (employee.getPhone() == null || employee.getPhone().isBlank()
+                || policy.demoPhone(employee.getId(), employee.getPhone())) {
             throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "档案未登记手机号，请联系管理员维护后再绑定", 422);
         }
         if (!employee.getPhone().equals(phone)) {

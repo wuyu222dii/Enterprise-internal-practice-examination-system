@@ -4,6 +4,7 @@ import com.examsystem.common.BusinessException;
 import com.examsystem.modules.auth.WechatOpenIdResolver;
 import com.examsystem.modules.organization.entity.Employee;
 import com.examsystem.modules.organization.repository.EmployeeRepository;
+import com.examsystem.security.AuthenticationPolicy;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -155,15 +156,27 @@ class AuthIntegrationTest {
         environment.setActiveProfiles("prod", "local");
         assertThatThrownBy(() -> new WechatOpenIdResolver(environment, true, "", "").resolve("code"))
                 .isInstanceOf(BusinessException.class).hasMessageContaining("未正确配置");
+        assertThatThrownBy(() -> new AuthenticationPolicy(environment)).hasMessageContaining("mock");
+        environment.setProperty("exam.sms.provider", "tencent");
+        assertThatThrownBy(() -> new AuthenticationPolicy(environment)).hasMessageContaining("EXAM_GATEWAY_KEY");
+        environment.setProperty("exam.security.gateway-key", java.util.Base64.getEncoder().encodeToString(new byte[32]));
+        AuthenticationPolicy policy = new AuthenticationPolicy(environment);
+        assertThat(policy.demoPassword("Admin@123")).isTrue();
+        assertThat(policy.demoPassword("Admin@12345")).isTrue();
+        assertThat(policy.demoPhone("emp_admin", "13800000001")).isTrue();
+        assertThat(policy.demoPhone("emp_admin", "13900000001")).isFalse();
+        assertThat(policy.demoPhone("other", "13800000001")).isFalse();
     }
 
     @Test
     void miniProgramBindUnbindAndOpenId() throws Exception {
-        String token = TestAuthHelper.loginAdmin(mockMvc, objectMapper);
+        String token = TestAuthHelper.loginMini(mockMvc, objectMapper, "ADMIN001", "wx-mock-code");
         Employee admin = employeeRepository.findByEmployeeNo("ADMIN001").orElseThrow();
         admin.setPhone("13900001234");
         employeeRepository.save(admin);
 
+        mockMvc.perform(get("/exams/tasks").header("Authorization", "Bearer " + token))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.error.code").value("AUTH_WECHAT_REQUIRED"));
         mockMvc.perform(post("/auth/sms/send")
                         .header("Authorization", "Bearer " + token)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -172,6 +185,7 @@ class AuthIntegrationTest {
                                 """))
                 .andExpect(status().isOk());
         var verifyBind = mockMvc.perform(post("/auth/sms/verify")
+                        .header("Authorization", "Bearer " + token)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"phone":"13900001234","code":"123456","purpose":"bindMiniProgram"}
@@ -210,7 +224,18 @@ class AuthIntegrationTest {
         mockMvc.perform(get("/auth/session")
                         .header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.session.miniProgramBound").value(true));
+                .andExpect(jsonPath("$.data.session.miniProgramBound").value(true))
+                .andExpect(jsonPath("$.data.session.isAdmin").value(false))
+                .andExpect(jsonPath("$.data.session.wechatMatched").value(true));
+        mockMvc.perform(get("/exams/tasks").header("X-Exam-Entry", "public").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/departments").header("Authorization", "Bearer " + token))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/exams/locate").header("Authorization", "Bearer " + token))
+                .andExpect(status().isForbidden());
+        String other = TestAuthHelper.loginMini(mockMvc, objectMapper, "ADMIN001", "another-wechat");
+        mockMvc.perform(get("/practice/banks").header("Authorization", "Bearer " + other))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.error.code").value("AUTH_WECHAT_REQUIRED"));
 
         // The SMS cooldown spans purposes. A changed archive number must be verified afresh.
         admin = employeeRepository.findByEmployeeNo("ADMIN001").orElseThrow();
@@ -224,6 +249,7 @@ class AuthIntegrationTest {
                                 """))
                 .andExpect(status().isOk());
         var verifyUnbind = mockMvc.perform(post("/auth/sms/verify")
+                        .header("Authorization", "Bearer " + token)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"phone":"13900001235","code":"123456","purpose":"unbindMiniProgram"}
@@ -247,7 +273,7 @@ class AuthIntegrationTest {
 
     @Test
     void bindSmsWithoutArchivePhoneReturns422() throws Exception {
-        String token = TestAuthHelper.loginExam001(mockMvc, objectMapper);
+        String token = TestAuthHelper.loginMini(mockMvc, objectMapper, "EXAM001", "unbound");
         Employee examUser = employeeRepository.findByEmployeeNo("EXAM001").orElseThrow();
         examUser.setPhone(null);
         employeeRepository.save(examUser);

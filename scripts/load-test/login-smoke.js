@@ -24,7 +24,7 @@ export const options = burst ? {
 const BASE = __ENV.BASE_URL || 'http://localhost:8088/api/v1';
 
 export default function () {
-  const employeeNo = burst ? `CAP${String(__VU).padStart(5, '0')}` : 'ADMIN001';
+  const employeeNo = burst ? `CAP${String(__VU).padStart(5, '0')}` : (__ENV.ADMIN_NO || 'ADMIN001');
   const headers = { 'Content-Type': 'application/json' };
   if (burst && __ENV.RUN_ID) headers['X-Request-Id'] = `${__ENV.RUN_ID}-${__VU}`;
   const started = Date.now();
@@ -33,7 +33,7 @@ export default function () {
     `${BASE}/auth/login`,
     JSON.stringify({
       employeeNo,
-      password: (burst && __ENV.CAPACITY_PASSWORD) || 'Admin@123',
+      password: (burst ? __ENV.CAPACITY_PASSWORD : __ENV.ADMIN_PASSWORD) || 'Admin@123',
       clientType: burst ? 'examWeb' : 'adminWeb',
     }),
     { headers },

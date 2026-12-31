@@ -1,56 +1,54 @@
-<view class="container">
-  <view class="card" wx:if="{{loading}}">加载中…</view>
-  <view class="card" wx:if="{{error}}">
+<view class="page answer-page">
+  <view class="stub" wx:if="{{loading}}">正在获取练习…</view>
+  <view class="card" wx:elif="{{error}}">
     <view class="error">{{error}}</view>
-    <navigator url="/pages/home/home" open-type="switchTab">返回练习</navigator>
+    <button wx:if="{{sessionId}}" bindtap="loadSession">重试</button>
+    <button class="btn-ghost" bindtap="onBackHome">返回学习</button>
   </view>
-
-  <view class="card" wx:if="{{finished && !loading}}">
-    <view class="title">练习完成</view>
-    <view class="subtitle">共 {{session.questionCount}} 题</view>
-    <button class="btn-primary" bindtap="onBackHome">返回</button>
+  <view class="card" wx:elif="{{finished}}">
+    <view class="card-title">{{session.status === 'abandoned' ? '练习已结束' : '练习完成'}}</view>
+    <view class="card-meta">已提交 {{session.currentIndex}} / {{session.questionCount}} 题</view>
+    <button class="btn-primary" bindtap="onBackHome">返回学习</button>
   </view>
-
-  <view class="card" wx:if="{{currentItem && !finished && !loading}}">
-    <view class="progress">第 {{currentIndex + 1}} / {{session.questionCount}} 题</view>
-    <view class="stem">{{currentItem.stem}}</view>
-
-    <textarea
-      wx:if="{{isEssay}}"
-      class="essay-input"
-      value="{{essayText}}"
-      placeholder="请输入解答内容"
-      maxlength="-1"
-      auto-height
-      disabled="{{!!feedback || submitting}}"
-      bindinput="onEssayInput"
-    />
-
-    <block wx:else>
-      <view
-        wx:for="{{displayOptions}}"
-        wx:key="key"
-        class="option {{item.state}}"
-        data-key="{{item.key}}"
-        bindtap="onSelectOption"
-      >
-        <text class="option-key">{{item.key}}</text>
-        <text class="option-text">{{item.text}}</text>
+  <block wx:elif="{{currentItem}}">
+    <view class="question-header">
+      <view class="row">
+        <text>第 {{currentIndex + 1}} / {{session.questionCount}} 题</text>
+        <button class="text-link danger" wx:if="{{!feedback || currentIndex + 1 < session.questionCount}}" bindtap="onEnd" disabled="{{submitting}}">提前结束</button>
       </view>
-    </block>
-
-    <view wx:if="{{!feedback}}">
-      <button class="btn-primary" loading="{{submitting}}" bindtap="onSubmitAnswer">提交答案</button>
+      <view class="progress-track"><view class="progress-fill" style="width:{{(currentIndex + (feedback ? 1 : 0)) * 100 / session.questionCount}}%"></view></view>
     </view>
-
-    <view wx:if="{{feedback}}" class="feedback {{feedback.isCorrect ? 'correct' : 'wrong'}}">
-      <view class="feedback-title">{{feedback.isCorrect ? '回答正确' : '回答错误'}}</view>
-      <view>正确答案：{{feedback.standardAnswerText || feedback.standardAnswer}}</view>
-      <view wx:if="{{feedback.explanation}}">解析：{{feedback.explanation}}</view>
-      <button class="btn-primary" bindtap="onNext">
-        {{currentIndex + 1 >= session.questionCount ? '完成练习' : '下一题'}}
-      </button>
+    <view class="card">
+      <view class="row">
+        <text class="tag">{{currentItem.type === 'multipleChoice' ? '多选题' : currentItem.type === 'trueFalse' ? '判断题' : isEssay ? '解答题' : '单选题'}}</text>
+        <text class="card-meta">提交后查看解析</text>
+      </view>
+      <view class="stem">{{currentItem.stem}}</view>
+      <textarea wx:if="{{isEssay}}" class="essay-input" value="{{essayText}}" placeholder="请输入解答内容"
+        maxlength="-1" auto-height disabled="{{submitting || !!feedback}}" bindinput="onEssayInput"/>
+      <block wx:else>
+        <view wx:for="{{displayOptions}}" wx:key="key" class="option {{item.state}}" data-key="{{item.key}}"
+          aria-role="button" bindtap="onSelectOption">
+          <text class="option-key">{{item.key}}</text>
+          <text class="option-text">{{item.text}}</text>
+          <text class="mark" wx:if="{{item.selected}}">已选</text>
+        </view>
+      </block>
     </view>
-    <button wx:if="{{!feedback || currentIndex + 1 < session.questionCount}}" disabled="{{submitting}}" bindtap="onEnd">主动结束</button>
-  </view>
+    <view class="card feedback" wx:if="{{feedback}}">
+      <text class="tag {{feedback.isCorrect ? 'good' : 'warn'}}">{{feedback.isCorrect ? '回答正确' : '回答错误'}}</text>
+      <view class="standard">正确答案　{{feedback.standardAnswerText || feedback.standardAnswer}}</view>
+      <block wx:if="{{feedback.explanation}}">
+        <view class="field-label">解析</view>
+        <view class="explanation">{{feedback.explanation}}</view>
+      </block>
+    </view>
+    <view class="dock">
+      <view wx:if="{{answerError}}" class="danger">{{answerError}}</view>
+      <view class="row">
+        <button wx:if="{{!feedback}}" class="btn-primary" loading="{{submitting}}" disabled="{{submitting}}" bindtap="onSubmitAnswer">{{answerError ? '重试提交' : '提交答案'}}</button>
+        <button wx:else class="btn-primary" loading="{{submitting}}" disabled="{{submitting}}" bindtap="onNext">{{currentIndex + 1 >= session.questionCount ? '完成练习' : '下一题'}}</button>
+      </view>
+    </view>
+  </block>
 </view>

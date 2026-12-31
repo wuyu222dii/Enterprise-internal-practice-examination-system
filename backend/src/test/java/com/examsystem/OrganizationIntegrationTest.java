@@ -59,6 +59,17 @@ class OrganizationIntegrationTest {
         String token = objectMapper.readTree(loggedIn.getResponse().getContentAsString()).path("data").path("token").asText();
         mockMvc.perform(get("/auth/session").header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk());
+        setAdmin(id, true);
+        var adminSession = mockMvc.perform(post("/auth/login").contentType(MediaType.APPLICATION_JSON)
+                        .content(login.replace("examWeb", "adminWeb")))
+                .andExpect(status().isOk()).andReturn();
+        String management = objectMapper.readTree(adminSession.getResponse().getContentAsString())
+                .path("data").path("token").asText();
+        setAdmin(id, false);
+        mockMvc.perform(get("/auth/session").header("Authorization", "Bearer " + management))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/auth/session").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk());
         mockMvc.perform(patch("/employees/" + id)
                         .header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -70,6 +81,15 @@ class OrganizationIntegrationTest {
                 .andExpect(status().isUnauthorized());
         mockMvc.perform(post("/auth/login").contentType(MediaType.APPLICATION_JSON).content(login))
                 .andExpect(status().isUnauthorized());
+    }
+
+    private void setAdmin(String id, boolean enabled) throws Exception {
+        mockMvc.perform(patch("/employees/" + id + "/admin-grants").header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"isAdmin":%s,"reason":"校验管理会话"}
+                                """.formatted(enabled)))
+                .andExpect(status().isOk());
     }
 
     @Test

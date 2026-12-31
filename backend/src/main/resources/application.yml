@@ -1,4 +1,9 @@
 spring:
+  task:
+    scheduling:
+      pool:
+        # A batch of expiring papers or a retention run must not delay the health check.
+        size: 3
   autoconfigure:
     exclude: org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration
   servlet:
@@ -17,6 +22,8 @@ spring:
       maximum-pool-size: 60
       minimum-idle: 10
       connection-timeout: 10000
+      data-source-properties:
+        logServerErrorDetail: false
       max-lifetime: 1800000
   jpa:
     hibernate:
@@ -38,6 +45,8 @@ spring:
     redis:
       host: localhost
       port: 6380
+      connect-timeout: 2s
+      timeout: 2s
       repositories:
         enabled: false
 
@@ -62,6 +71,7 @@ server:
 
 exam:
   security:
+    gateway-key: ${EXAM_GATEWAY_KEY:}
     session-ttl-hours: 24
     lock-duration-minutes: 15
     max-failed-attempts: 5
@@ -122,3 +132,6 @@ management:
 logging:
   level:
     com.examsystem: INFO
+    # A failed JDBC batch may include full parameter values. Log the request ID and failure class instead.
+    org.hibernate.orm.jdbc.batch: "OFF"
+    org.hibernate.engine.jdbc.spi.SqlExceptionHelper: "OFF"

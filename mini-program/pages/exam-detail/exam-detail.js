@@ -1,81 +1,36 @@
-const { examDomain, examStatusHint } = require('../../utils/examLabels')
-const { formatEnterpriseTime } = require('../../utils/formatTime')
+const { taskSummary, copyExam } = require('../../utils/examLabels')
+const { formatEnterpriseTime, ENTERPRISE_TIMEZONE } = require('../../utils/formatTime')
+const { request } = require('../../utils/learning')
 const app = getApp()
 
 Page({
-  data: {
-    examId: '',
-    exam: null,
-    domain: null,
-    statusHint: '',
-    cancelled: false,
-    openStartText: '',
-    stopAttemptText: '',
-    loading: false,
-    error: '',
-  },
+  data: { zone: ENTERPRISE_TIMEZONE, examId: '', exam: null, loading: true, error: '' },
 
   onLoad(options) {
-    if (!app.requireAccess()) {
-      return
-    }
-    const examId = options.id
-    if (!examId) {
-      this.setData({ error: '缺少考试 ID' })
-      return
-    }
-    this.setData({ examId })
+    this.setData({ examId: options.id || '' })
   },
 
-  onShow() {
-    if (this.data.examId && app.requireAccess()) this.loadExam()
-  },
-
-  loadExam() {
+  async onShow() {
+    if (!app.requireAccess()) return
+    if (!this.data.examId) return this.setData({ error: '未找到考试', loading: false })
+    const load = this.currentLoad = {}
     this.setData({ loading: true, error: '', exam: null })
-    wx.request({
-      url: `${app.globalData.apiBase}/exams/${this.data.examId}`,
-      header: app.authHeader(),
-      success: (res) => {
-        if (res.statusCode === 200 && res.data?.data) {
-          const exam = res.data.data
-          const cancelled = exam.lifecycle === 'cancelled'
-          this.setData({
-            exam,
-            cancelled,
-            domain: examDomain(exam),
-            statusHint: examStatusHint(exam),
-            openStartText: formatEnterpriseTime(exam.openStartAt),
-            stopAttemptText: formatEnterpriseTime(exam.stopAttemptAt),
-          })
-        } else {
-          this.setData({ error: res.data?.error?.message || '加载失败' })
-        }
-      },
-      fail: () => {
-        this.setData({ error: '网络错误' })
-      },
-      complete: () => {
-        this.setData({ loading: false })
-      },
-    })
+    try {
+      const exam = await request('/exams/' + encodeURIComponent(this.data.examId))
+      if (load !== this.currentLoad) return
+      this.setData({
+        exam: { ...exam, ...taskSummary(exam) },
+        openText: formatEnterpriseTime(exam.openStartAt, false),
+        stopText: formatEnterpriseTime(exam.stopAttemptAt, false),
+        loading: false,
+      })
+    } catch (err) {
+      if (load === this.currentLoad) this.setData({ loading: false, error: err.message })
+    }
   },
 
-  onCopyCode() {
-    const code = this.data.exam && this.data.exam.examCode
-    if (!code) return
-    wx.setClipboardData({
-      data: String(code),
-      success: () => wx.showToast({ title: '考试码已复制', icon: 'none' }),
-    })
-  },
-
+  onCopyCode() { copyExam(this.data.exam?.examCode, '考试码') },
   onCopyPortal() {
-    const url = this.data.exam && this.data.exam.portalUrl
-    if (!url) return
-    wx.setClipboardData({
-      data: String(url),
-      success: () => wx.showToast({ title: '电脑端地址已复制', icon: 'none' }),
-    })
+    if (!this.data.exam?.cancelled) copyExam(this.data.exam?.portalUrl, '电脑端地址')
   },
 })

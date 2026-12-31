@@ -37,6 +37,25 @@ class SecurityIntegrationTest {
     }
 
     @Test
+    void publicEntryCannotCreateOrReuseWebSessions() throws Exception {
+        String token = TestAuthHelper.loginAdminForExamClient(mockMvc, objectMapper);
+        mockMvc.perform(post("/auth/login").header("X-Exam-Entry", "public")
+                        .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"employeeNo":"ADMIN001","password":"Admin@12345","clientType":"adminWeb"}
+                                """))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/exams/tasks").header("X-Exam-Entry", "public")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/departments").header("Authorization", "Bearer " + token))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/auth/session").header("Authorization", "Bearer " + token)
+                        .with(req -> { req.setRemoteAddr("192.0.2.1"); return req; }))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
     void examUserCannotAccessAdminDepartments() throws Exception {
         String examToken = TestAuthHelper.loginExam001(mockMvc, objectMapper);
         mockMvc.perform(get("/departments")

@@ -1,3 +1,6 @@
+import { usePageLoad } from '../usePageLoad'
+import Dialog from '../Dialog'
+import { confirmAction } from '../confirmAction'
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { apiFetch } from '../api/client'
@@ -88,11 +91,16 @@ function defaultOptions(type: string): OptionRow[] {
 
 export default function QuestionsPage() {
   const { bankId } = useParams<{ bankId: string }>()
+  const [editorOpen, setEditorOpen] = useState(false)
+  const [categoryOpen, setCategoryOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const [filterCategory, setFilterCategory] = useState('')
+  const [page, setPage] = useState(1)
+  const [total, setTotal] = useState(0)
   const [questions, setQuestions] = useState<QuestionDto[]>([])
   const [categories, setCategories] = useState<CategoryDto[]>([])
   const [knowledgePoints, setKnowledgePoints] = useState<KnowledgePointDto[]>([])
   const [versions, setVersions] = useState<Record<string, QuestionVersionDto>>({})
-  const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [categoryId, setCategoryId] = useState('')
   const [knowledgePointId, setKnowledgePointId] = useState('')
@@ -117,38 +125,50 @@ export default function QuestionsPage() {
   const [copyCategories, setCopyCategories] = useState<CategoryDto[]>([])
   const [copyCategoryId, setCopyCategoryId] = useState('')
   const [copying, setCopying] = useState(false)
+  const kpRequest = useRef(0)
+  const copyRequest = useRef(0)
   const categoryIdRef = useRef('')
 
   const isEssay = type === 'essay'
   const isMultiple = type === 'multipleChoice'
   useEffect(() => { categoryIdRef.current = categoryId }, [categoryId])
 
-  const loadKnowledgePoints = useCallback(async (selectedCategoryId: string) => {
+  const loadKnowledgePoints = useCallback(async (selectedCategoryId: string, signal?: AbortSignal) => {
+    const current = ++kpRequest.current
     if (!selectedCategoryId) {
       setKnowledgePoints([])
       return
     }
-    const { data } = await apiFetch<KnowledgePointDto[]>(
-      `/categories/${selectedCategoryId}/knowledge-points`,
-    )
-    setKnowledgePoints(data)
-    setKnowledgePointId((prev) => (data.some((kp) => kp.id === prev) ? prev : ''))
+    try {
+      const { data } = await apiFetch<KnowledgePointDto[]>(
+        `/categories/${selectedCategoryId}/knowledge-points`, { signal },
+      )
+      if (signal?.aborted || current !== kpRequest.current) return
+      setKnowledgePoints(data)
+      setKnowledgePointId((prev) => (data.some((kp) => kp.id === prev) ? prev : ''))
+    } catch (err) {
+      if (signal?.aborted || current !== kpRequest.current) return
+      setKnowledgePoints([])
+      setKnowledgePointId('')
+      setError(err instanceof Error ? err.message : '无法加载知识点')
+    }
   }, [])
 
-  const load = useCallback(async () => {
+  const read = useCallback(async (signal: AbortSignal) => {
     if (!bankId) return
-    setLoading(true)
-    setError('')
     try {
       const [questionsRes, categoriesRes] = await Promise.all([
-        apiFetch<PagedQuestions>(`/question-banks/${bankId}/questions?page=1&pageSize=50`),
-        apiFetch<CategoryDto[]>(`/question-banks/${bankId}/categories`),
+        apiFetch<PagedQuestions>(`/question-banks/${bankId}/questions?page=${page}&pageSize=50`, { signal }),
+        apiFetch<CategoryDto[]>(`/question-banks/${bankId}/categories`, { signal }),
       ])
+      if (signal.aborted) return
       setQuestions(questionsRes.data.items)
+      setTotal(questionsRes.data.total)
       setCategories(categoriesRes.data)
       const nextCategory = categoriesRes.data[0]?.id || ''
       setCategoryId((prev) => prev || nextCategory)
-      await loadKnowledgePoints(categoryIdRef.current || nextCategory)
+      await loadKnowledgePoints(categoryIdRef.current || nextCategory, signal)
+      if (signal.aborted) return
 
       const versionMap: Record<string, QuestionVersionDto> = {}
       await Promise.all(
@@ -156,22 +176,25 @@ export default function QuestionsPage() {
           .filter((q) => q.latestVersionId)
           .map(async (q) => {
             const { data } = await apiFetch<QuestionVersionDto>(
-              `/question-versions/${q.latestVersionId}`,
+              `/question-versions/${q.latestVersionId}`, { signal },
             )
             versionMap[q.id] = data
           }),
       )
-      setVersions(versionMap)
+      if (!signal.aborted) setVersions(versionMap)
     } catch (err) {
+      if (signal.aborted) return
       setError(err instanceof Error ? err.message : '加载失败')
-    } finally {
-      setLoading(false)
+      setQuestions([])
     }
-  }, [bankId, loadKnowledgePoints])
+  }, [bankId, loadKnowledgePoints, page])
 
-  useEffect(() => {
-    load()
-  }, [load])
+  const { loading, reload } = usePageLoad(read)
+
+  function changePage(next: number) {
+    setError('')
+    setPage(next)
+  }
 
   function handleTypeChange(next: string) {
     setType(next)
@@ -181,6 +204,7 @@ export default function QuestionsPage() {
   }
 
   function updateOption(index: number, field: keyof OptionRow, value: string) {
+    if (field === 'key') setAnswerKeys(prev => prev.map(key => key === optionRows[index].key ? value : key))
     setOptionRows((prev) => prev.map((row, i) => (i === index ? { ...row, [field]: value } : row)))
   }
 
@@ -190,6 +214,7 @@ export default function QuestionsPage() {
   }
 
   function removeOption(index: number) {
+    setAnswerKeys(prev => prev.filter(key => key !== optionRows[index].key))
     setOptionRows((prev) => prev.filter((_, i) => i !== index))
   }
 
@@ -272,7 +297,7 @@ export default function QuestionsPage() {
 
   async function handleCreate(e: FormEvent) {
     e.preventDefault()
-    if (!bankId || !categoryId) return
+    if (!bankId || !categoryId || submitting) return
     if (!stem.trim()) {
       setError('请填写题干')
       return
@@ -285,7 +310,15 @@ export default function QuestionsPage() {
       setError('请至少填写两个选项')
       return
     }
-    if (!isEssay && answerKeys.length === 0) {
+    if (!isEssay && (new Set(optionRows.map(o => o.key.trim())).size !== optionRows.length || optionRows.some(o => !o.key.trim()))) {
+      setError('选项标识不能为空或重复')
+      return
+    }
+    if (isMultiple && answerKeys.length < 2) {
+      setError('多选题至少需要两个正确选项')
+      return
+    }
+    if (!isEssay && (!answerKeys.length || answerKeys.some(key => !optionRows.some(o => o.key === key)))) {
       setError('请选择标准答案')
       return
     }
@@ -308,13 +341,14 @@ export default function QuestionsPage() {
           }),
         })
       }
+      setEditorOpen(false)
       setStem('')
       setReferenceAnswer('')
       setExplanation('')
       setDefaultScore('1')
       setOptionRows(defaultOptions(type))
       setAnswerKeys(type === 'essay' ? [] : ['A'])
-      await load()
+      await reload()
     } catch (err) {
       setError(err instanceof Error ? err.message : '保存失败')
     } finally {
@@ -325,6 +359,8 @@ export default function QuestionsPage() {
   async function startRevise(question: QuestionDto) {
     const current = versions[question.id]
     if (!current) return
+    if (stem.trim() && !await confirmAction('切换题目会清空尚未发布的题干和选项。', '继续修订')) return
+    setEditorOpen(true)
     setReviseQuestionId(question.id)
     setCategoryId(question.categoryId)
     setKnowledgePointId(question.knowledgePointId || '')
@@ -344,12 +380,12 @@ export default function QuestionsPage() {
       setReferenceAnswer('')
     }
     await loadKnowledgePoints(question.categoryId)
-    window.scrollTo({ top: 0, behavior: 'smooth' })
+    document.getElementById('question-editor')?.focus()
   }
 
   async function toggleQuestionStatus(question: QuestionDto) {
     const next = question.status === 'active' ? 'disabled' : 'active'
-    if (next === 'disabled' && !window.confirm('停用后不再进入新练习、模拟和未发布组卷，已发布考试不受影响。确认停用？')) {
+    if (next === 'disabled' && !await confirmAction('停用后不再进入新练习、模拟和未发布组卷，已发布考试不受影响。确认停用？', '停用试题')) {
       return
     }
     setBusyQuestionId(question.id)
@@ -359,7 +395,7 @@ export default function QuestionsPage() {
         method: 'PATCH',
         body: JSON.stringify({ status: next }),
       })
-      await load()
+      await reload()
     } catch (err) {
       setError(err instanceof Error ? err.message : '更新状态失败')
     } finally {
@@ -380,9 +416,15 @@ export default function QuestionsPage() {
 
   async function openCopy(question: QuestionDto) {
     setError('')
+    const request = ++copyRequest.current
+    setCopyBankId('')
+    setCopyCategoryId('')
+    setCopyCategories([])
+    setBanks([])
     setCopyQuestion(question)
     try {
       const { data } = await apiFetch<BankDto[]>('/question-banks')
+      if (request !== copyRequest.current) return
       const activeBanks = data.filter((bank) => bank.status === 'active')
       setBanks(activeBanks)
       const nextBankId = bankId && activeBanks.some((b) => b.id === bankId)
@@ -391,27 +433,34 @@ export default function QuestionsPage() {
       setCopyBankId(nextBankId)
       if (nextBankId) {
         const cats = await apiFetch<CategoryDto[]>(`/question-banks/${nextBankId}/categories`)
+        if (request !== copyRequest.current) return
         setCopyCategories(cats.data)
         setCopyCategoryId(
           nextBankId === bankId ? question.categoryId : cats.data[0]?.id || '',
         )
       }
     } catch (err) {
+      if (request !== copyRequest.current) return
       setError(err instanceof Error ? err.message : '加载题库失败')
       setCopyQuestion(null)
     }
   }
 
   async function handleCopyBankChange(nextBankId: string) {
+    const request = ++copyRequest.current
     setCopyBankId(nextBankId)
-    if (!nextBankId) {
-      setCopyCategories([])
-      setCopyCategoryId('')
-      return
+    setCopyCategoryId('')
+    setCopyCategories([])
+    setError('')
+    if (!nextBankId) return
+    try {
+      const cats = await apiFetch<CategoryDto[]>('/question-banks/' + nextBankId + '/categories')
+      if (request !== copyRequest.current) return
+      setCopyCategories(cats.data)
+      setCopyCategoryId(cats.data[0]?.id || '')
+    } catch (err) {
+      if (request === copyRequest.current) setError(err instanceof Error ? err.message : '分类加载失败')
     }
-    const cats = await apiFetch<CategoryDto[]>(`/question-banks/${nextBankId}/categories`)
-    setCopyCategories(cats.data)
-    setCopyCategoryId(cats.data[0]?.id || '')
   }
 
   async function submitCopy() {
@@ -430,7 +479,7 @@ export default function QuestionsPage() {
         }),
       })
       setCopyQuestion(null)
-      await load()
+      await reload()
     } catch (err) {
       setError(err instanceof Error ? err.message : '复制失败')
     } finally {
@@ -438,18 +487,32 @@ export default function QuestionsPage() {
     }
   }
 
+  useEffect(() => {
+    if (error && !copyQuestion) document.getElementById('question-error')?.focus()
+  }, [error, copyQuestion])
+
+  const shown = questions.filter(q =>
+    (!filterCategory || q.categoryId === filterCategory) &&
+    (!query.trim() || versions[q.id]?.stem?.toLowerCase().includes(query.trim().toLowerCase())))
   return (
     <div className="page">
       <header className="page-header">
         <h1>题目管理</h1>
         <p className="page-desc">
-          AD-06/07 分类、知识点、停用与不可变新版本 · <Link to="/question-banks">返回题库</Link>
+          修订会生成新版本，已发布的考试保留原试题。 <Link to="/question-banks">返回题库</Link>
         </p>
+        <div className="page-actions">
+          <button aria-expanded={categoryOpen} onClick={() => setCategoryOpen(!categoryOpen)}>分类与知识点</button>
+          <button className="btn-primary" aria-expanded={editorOpen} onClick={() => {
+            setEditorOpen(!editorOpen)
+            if (!categories.length) setCategoryOpen(true)
+          }}>{editorOpen ? '收起编辑区' : reviseQuestionId ? '继续修订' : '新建题目'}</button>
+        </div>
       </header>
 
-      {error && <p className="form-error">{error}</p>}
+      {error && !copyQuestion && <p className="form-error" role="alert" id="question-error" tabIndex={-1}>{error}</p>}
 
-      <section className="card">
+      <section className="card" hidden={!categoryOpen && (loading || categories.length > 0)}>
         <h2>分类与知识点</h2>
         <form className="inline-form" onSubmit={handleCreateCategory}>
           <label>
@@ -473,7 +536,7 @@ export default function QuestionsPage() {
                 value={categoryId}
                 onChange={(e) => {
                   setCategoryId(e.target.value)
-                  void loadKnowledgePoints(e.target.value)
+                  setKnowledgePointId(''); setKnowledgePoints([]); void loadKnowledgePoints(e.target.value)
                 }}
               >
                 {categories.map((c) => (
@@ -500,7 +563,7 @@ export default function QuestionsPage() {
         )}
       </section>
 
-      <section className="card">
+      <section className="card" tabIndex={-1} id="question-editor" hidden={!editorOpen}>
         <h2>{reviseQuestionId ? '发布新版本（原版本只读保留）' : '新建题目'}</h2>
         {categories.length === 0 ? (
           <p>暂无分类，请先在上方创建分类。</p>
@@ -514,7 +577,7 @@ export default function QuestionsPage() {
                   value={categoryId}
                   onChange={(e) => {
                     setCategoryId(e.target.value)
-                    void loadKnowledgePoints(e.target.value)
+                    setKnowledgePointId(''); setKnowledgePoints([]); void loadKnowledgePoints(e.target.value)
                   }}
                 >
                   {categories.map((c) => (
@@ -671,7 +734,16 @@ export default function QuestionsPage() {
       </section>
 
       <section className="card">
-        <h2>题目列表</h2>
+        <div className="filter-box">
+          <h2>题目列表 <small>共 {total} 题</small></h2>
+          <select aria-label="筛选本页分类" value={filterCategory} onChange={e => setFilterCategory(e.target.value)}>
+            <option value="">本页全部分类</option>
+            {categories.map(category => <option value={category.id} key={category.id}>{category.name}</option>)}
+          </select>
+          <input type="search" aria-label="搜索本页题干" placeholder="搜索本页题干" value={query} onChange={e => setQuery(e.target.value)} />
+          {(query || filterCategory) && <button type="button" className="btn-text" onClick={() => {setQuery(''); setFilterCategory('')}}>清除筛选</button>}
+          {error && <button onClick={() => { setError(''); void reload() }}>重试</button>}
+        </div>
         {loading ? (
           <p>加载中…</p>
         ) : (
@@ -686,7 +758,7 @@ export default function QuestionsPage() {
               </tr>
             </thead>
             <tbody>
-              {questions.map((q) => {
+              {shown.map((q) => {
                 const v = versions[q.id]
                 return (
                   <tr key={q.id}>
@@ -706,8 +778,8 @@ export default function QuestionsPage() {
                       </button>
                       <button
                         type="button"
-                        className="btn-text"
-                        disabled={busyQuestionId === q.id}
+                        className={q.status === 'active' ? 'btn-text danger' : 'btn-text'}
+                        disabled={!!busyQuestionId}
                         onClick={() => void toggleQuestionStatus(q)}
                       >
                         {q.status === 'active' ? '停用' : '启用'}
@@ -716,16 +788,21 @@ export default function QuestionsPage() {
                   </tr>
                 )
               })}
-              {questions.length === 0 && (
+              {shown.length === 0 && (
                 <tr>
-                  <td colSpan={5}>暂无题目</td>
+                  <td colSpan={5}>{filterCategory || query ? '本页无匹配题目' : error ? '题目未加载' : '暂无题目'}</td>
                 </tr>
               )}
             </tbody>
           </table>
         )}
+        {total > 50 && <div className="inline-form">
+          <button disabled={loading || page <= 1} onClick={() => changePage(page - 1)}>上一页</button>
+          第 {page} / {Math.ceil(total / 50)} 页
+          <button disabled={loading || page * 50 >= total} onClick={() => changePage(page + 1)}>下一页</button>
+        </div>}
         {historyQuestionId && (
-          <div className="rule-line" style={{ marginTop: 16 }}>
+          <Dialog label="版本历史" onDismiss={() => setHistoryQuestionId('')} busy={false}>
             <h3>版本历史 · {historyQuestionId}</h3>
             <table className="data-table">
               <thead>
@@ -754,13 +831,12 @@ export default function QuestionsPage() {
             <button type="button" className="btn-text" onClick={() => setHistoryQuestionId('')}>
               关闭
             </button>
-          </div>
+          </Dialog>
         )}
       </section>
 
       {copyQuestion && (
-        <div className="modal-overlay" role="dialog" aria-modal="true">
-          <div className="modal-card">
+        <Dialog label="复制为新题" onDismiss={() => setCopyQuestion(null)} busy={copying} error={error}>
             <h2>复制为新题</h2>
             <p className="page-desc">将生成独立逻辑题目。停用原题需另行确认，不会与复制合并。</p>
             <label className="field">
@@ -807,8 +883,7 @@ export default function QuestionsPage() {
                 {copying ? '复制中…' : '确认复制'}
               </button>
             </div>
-          </div>
-        </div>
+        </Dialog>
       )}
     </div>
   )

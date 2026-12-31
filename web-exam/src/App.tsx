@@ -1,5 +1,5 @@
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
-import { getStoredSession, getToken } from './api/client'
+import { authRoute, examDestination, getStoredSession, getToken } from './api/client'
 import ExamShell from './layout/ExamShell'
 import ChangePasswordPage from './pages/ChangePasswordPage'
 import ExamBriefPage from './pages/ExamBriefPage'
@@ -18,12 +18,13 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const session = getStoredSession<SessionInfo>()
 
   if (!token) {
-    return <Navigate to="/login" replace />
+    const target = location.pathname === '/change-password' ? examDestination(location.search) : location.pathname
+    return <Navigate to={authRoute('/login', target)} replace />
   }
   if (session?.mustChangePassword && location.pathname !== '/change-password') {
-    return <Navigate to="/change-password" replace />
+    return <Navigate to={authRoute('/change-password', location.pathname)} replace />
   }
-  return <ExamShell>{children}</ExamShell>
+  return <ExamShell key={location.pathname}>{children}</ExamShell>
 }
 
 export default function App() {

@@ -1,16 +1,6 @@
-.login-page {
-  background: #ffffff;
-  min-height: 100vh;
-}
-
-.placeholder {
-  color: #9ca3af;
-}
-
-.btn-primary {
-  margin-top: 8rpx;
-}
-
-.btn-ghost {
-  margin-top: 16rpx;
-}
+.intro { margin: 6vh 4px 26px; }
+.brand-mark { width: 40px; height: 40px; margin-bottom: 10px; }
+.card { padding: 20px; }
+.field { margin: 18px 0; }
+.btn-ghost { margin-top: 8px; }
+.page > .help-text { text-align: center; margin-top: 22px; font-size: 13px; }

@@ -1,26 +1,33 @@
 <view class="page">
   <view class="header">
-    <view class="header-title">正式考试任务</view>
-    <view class="header-sub">仅查看任务与电脑端入口，不在小程序开卷</view>
+    <view class="header-title">正式考试</view>
+    <view class="header-sub">请在企业内网使用电脑参加考试</view>
+    <view class="header-sub">企业时区 {{zone}}</view>
   </view>
-  <view class="body">
-    <view wx:if="{{loading}}" class="stub">加载中…</view>
-    <view wx:if="{{error}}" class="error">{{error}}</view>
-    <view wx:if="{{!loading && tasks.length === 0}}" class="card">
-      <view class="card-title">暂无考试任务</view>
-      <view class="card-meta">管理员发布后将显示在这里</view>
+  <view class="stub" wx:if="{{loading}}">正在读取考试任务…</view>
+  <view class="error" wx:elif="{{error}}">{{error}}<button bindtap="onShow">重新加载</button></view>
+  <view class="card" wx:elif="{{!tasks.length}}">
+    <view class="card-title">暂无考试任务</view>
+    <view class="card-meta">管理员发布后会显示在这里</view>
+  </view>
+  <view wx:for="{{tasks}}" wx:key="id" class="card" bindtap="onTaskTap" data-id="{{item.id}}">
+    <view class="row">
+      <text class="tag {{item.tone}}">{{item.status}}</text>
+      <text class="card-meta" aria-role="link">查看详情 ›</text>
     </view>
-    <view wx:for="{{tasks}}" wx:key="id" class="card task-card" bindtap="onTaskTap" data-id="{{item.id}}">
-      <view class="card-title">{{item.title || item.examCode || item.id}}</view>
-      <view class="domain-row">
-        <view class="domain-cell"><text class="dt">生命周期</text><text class="dd">{{item.domain.lifecycle}}</text></view>
-        <view class="domain-cell"><text class="dt">运行</text><text class="dd">{{item.domain.run}}</text></view>
-        <view class="domain-cell"><text class="dt">参与</text><text class="dd">{{item.domain.participation}}</text></view>
-        <view class="domain-cell"><text class="dt">尝试</text><text class="dd">{{item.domain.attempt}}</text></view>
-        <view class="domain-cell"><text class="dt">结果</text><text class="dd">{{item.domain.result}}</text></view>
-      </view>
-      <view class="card-meta" wx:if="{{item.statusHint}}">{{item.statusHint}}</view>
-      <view class="card-meta" wx:if="{{item.lifecycle !== 'cancelled' && item.examCode}}">{{item.examCode}}</view>
+    <view class="card-title">{{item.title}}</view>
+    <view class="card-meta" wx:if="{{item.timeLabel}}">{{item.timeLabel}}</view>
+    <view class="card-meta" wx:if="{{item.statusHint}}">{{item.statusHint}}</view>
+    <view class="domain-row">
+      <view class="domain-cell"><text class="dt">考试</text>{{item.domain.lifecycle}}</view>
+      <view class="domain-cell"><text class="dt">运行</text>{{item.domain.run}}</view>
+      <view class="domain-cell"><text class="dt">参与</text>{{item.domain.participation}}</view>
+      <view class="domain-cell"><text class="dt">机会</text>{{item.domain.attempt}}</view>
+      <view class="domain-cell"><text class="dt">结果</text>{{item.domain.result}}</view>
+    </view>
+    <view class="copy-row" wx:if="{{item.examCode}}">
+      <text class="code" user-select>{{item.examCode}}</text>
+      <button class="btn-primary" catchtap="onCopyCode" data-id="{{item.id}}">复制考试码</button>
     </view>
   </view>
 </view>

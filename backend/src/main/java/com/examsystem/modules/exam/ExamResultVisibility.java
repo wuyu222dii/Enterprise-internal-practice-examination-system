@@ -22,8 +22,10 @@ final class ExamResultVisibility {
         boolean summaryVisible = submittedAndAvailable && timingOk && boolVal(policy.get("summaryVisible"), true);
         boolean passVisible = summaryVisible && firstBool(policy, "showPassConclusion", "passConclusionVisible");
         boolean review = summaryVisible && "ended".equals(lifecycle);
-        boolean answers = review && firstBool(policy, "showAnswers", "perItemReviewAllowed");
         boolean explanation = review && boolVal(policy.get("showExplanation"), false);
+        // Only legacy policies had a single answer flag. In newer ones it also covers explanation-only review.
+        boolean answers = review && boolVal(policy.get("showAnswers"),
+                !policy.containsKey("showExplanation") && boolVal(policy.get("perItemReviewAllowed"), false));
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("summaryVisible", summaryVisible);
         map.put("revealTiming", revealTiming);

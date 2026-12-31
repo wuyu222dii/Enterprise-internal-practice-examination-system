@@ -2,6 +2,10 @@
 
 面向单一企业的内部练习与正式考试平台。管理员维护题库与考试，员工在同一身份下完成练习、模拟和正式考试，三端职责严格分离。
 
+## 三端界面
+
+小程序底栏为首页、学习、考试、我的。正式考试与管理后台仅限企业内网。查看[三端 33 页验收记录与截图](docs/06-测试验收/三端UI验收.md)，其中列出了本地复测结果和上线前仍需核实的项目。
+
 ## 文档导航
 
 | 阶段 | 路径 | 说明 |
@@ -13,7 +17,7 @@
 | 数据库设计 | [docs/05-数据库设计/](docs/05-数据库设计/) | 表结构、不变量索引 |
 | 测试验收 | [docs/06-测试验收/](docs/06-测试验收/) | 62 条验收追踪 |
 | 部署运维 | [docs/07-部署运维/](docs/07-部署运维/) | 本地启动、压测、生产要点 |
-| 设计稿 | [Figma · 产品原型](https://www.figma.com/design/0ScFyhj29qcWwstQZosPNd/%E4%BC%81%E4%B8%9A%E5%86%85%E9%83%A8%E7%BB%83%E4%B9%A0%E4%B8%8E%E8%80%83%E8%AF%95%E7%B3%BB%E7%BB%9F---%E4%BA%A7%E5%93%81%E5%8E%9F%E5%9E%8B?node-id=0-1) | 权威视觉稿与研发标注（Dev Mode） |
+| 设计稿 | [Figma · 产品原型](https://www.figma.com/design/0ScFyhj29qcWwstQZosPNd/%E4%BC%81%E4%B8%9A%E5%86%85%E9%83%A8%E7%BB%83%E4%B9%A0%E4%B8%8E%E8%80%83%E8%AF%95%E7%B3%BB%E7%BB%9F---%E4%BA%A7%E5%93%81%E5%8E%9F%E5%9E%8B?node-id=0-1) | 原始画面和编号，改版以研发对接目录的 V1.1 规范为准 |
 
 ### 研发对接文档
 
@@ -42,7 +46,7 @@
 | [mini-program/](mini-program/) | 微信小程序（练习 / 模拟 / 正式任务查看 / 账号） |
 | [openapi/](openapi/) | OpenAPI 契约副本 |
 | [scripts/](scripts/) | 冒烟测试、压测脚本 |
-| [docker-compose.yml](docker-compose.yml) | 本地 PostgreSQL + Redis + MinIO，可选登录网关 |
+| [docker-compose.yml](docker-compose.yml) | 本地 PostgreSQL + Redis + MinIO，可选内外网双入口 |
 
 ## 快速启动
 
@@ -53,9 +57,9 @@ cd web-admin && npm install && npm run dev
 cd web-exam && npm install && npm run dev
 ```
 
-快速启动默认直连后端。[500 人同时登录](docs/07-部署运维/00-本地与生产部署.md#500-人同时登录)需启用 Linux 网关，按[复测说明](scripts/load-test/README.md#同一时刻登录复测)验证实际入口。
+快速启动用于本地 Web 直连。小程序和三端联调请按[双入口启动](backend/README.md#本地双入口启动)，8087 模拟小程序外网，8088 模拟企业内网。[500 人同时登录](docs/07-部署运维/00-本地与生产部署.md#500-人同时登录)需启用 Linux 网关，按[复测说明](scripts/load-test/README.md#同一时刻登录复测)验证实际入口。
 
-本地示例仅适用于隔离的开发数据。初次升级前请阅读[密钥和迁移说明](docs/07-部署运维/00-本地与生产部署.md#密钥与升级)，使用生产配置需分开提供字段、文件和短信密钥。完整验收结论见[62 项验收明细](docs/06-测试验收/验收追踪.md#本轮验收核对)。
+本地示例仅适用于隔离的开发数据。初次升级前请阅读[密钥和迁移说明](docs/07-部署运维/00-本地与生产部署.md#密钥与升级)，使用生产配置需分开提供字段、文件、短信和网关密钥。完整验收结论见[62 项验收明细](docs/06-测试验收/验收追踪.md#本轮验收核对)。
 
 默认管理员：`ADMIN001` / `Admin@123`（首登须改密）。详见 [backend/README.md](backend/README.md)。
 
@@ -96,4 +100,4 @@ cd web-exam && npm install && npm run dev
 
 ## 归档
 
-2026-08 前的可点击 HTML 原型已归档至 [`archive/prototype/`](archive/prototype/)，仅供历史参考。研发实现请以 Figma 与 `docs/03-研发对接/` 为准。
+2026-08 前的可点击 HTML 原型已归档至 [`archive/prototype/`](archive/prototype/)，仅供历史参考。当前界面规范见[三端研发对接](docs/03-研发对接/00-Figma设计源说明.md)。

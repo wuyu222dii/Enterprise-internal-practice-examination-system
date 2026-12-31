@@ -2,6 +2,7 @@ package com.examsystem.modules.auth;
 
 import com.examsystem.common.ApiResponse;
 import com.examsystem.common.BusinessException;
+import com.examsystem.common.ErrorCode;
 import com.examsystem.common.MetaFactory;
 import com.examsystem.modules.auth.dto.BindMiniProgramRequest;
 import com.examsystem.modules.auth.dto.ChangePasswordRequest;
@@ -39,6 +40,7 @@ public class AuthController {
     private final Optional<LoginThrottle> loginThrottle;
     // Queue before the transaction so password checks and audit waits cannot exhaust the 60 connections.
     private final Semaphore loginSlots = new Semaphore(8, true);
+    private final Semaphore miniLoginSlots = new Semaphore(8, true);
 
     public AuthController(AuthService authService, MetaFactory metaFactory, Optional<LoginThrottle> loginThrottle) {
         this.loginThrottle = loginThrottle;
@@ -48,11 +50,17 @@ public class AuthController {
 
     @PostMapping("/login")
     public Object login(@Valid @RequestBody LoginRequest request, HttpServletRequest http) throws InterruptedException {
-        loginSlots.acquire();
+        boolean mini = "miniProgram".equals(request.clientType());
+        if (!mini && "public".equals(http.getHeader("X-Exam-Entry"))) {
+            throw BusinessException.of(ErrorCode.SEC_FORBIDDEN, "请在企业内网登录", 403);
+        }
+        // A slow WeChat exchange must not take an exam login slot.
+        Semaphore slots = mini ? miniLoginSlots : loginSlots;
+        slots.acquire();
         try {
             return authenticate(request, http);
         } finally {
-            loginSlots.release();
+            slots.release();
         }
     }
 
@@ -61,7 +69,8 @@ public class AuthController {
         try {
             response = authService.login(request);
         } catch (BusinessException ex) {
-            authService.auditLoginFailure(request.employeeNo());
+            authService.auditLoginFailure(request.employeeNo(), ex.getCode());
+            if (ex.getCode() != ErrorCode.AUTH_INVALID_CREDENTIALS) throw ex;
             long delay = loginThrottle.map(throttle -> throttle.recordFailure(http.getRemoteAddr())).orElse(0L);
             if (delay == 0) {
                 throw ex;

@@ -1,51 +1,30 @@
-const { examDomain, examStatusHint } = require('../../utils/examLabels')
+const { request } = require('../../utils/learning')
+const { taskSummary, copyExam } = require('../../utils/examLabels')
+const { ENTERPRISE_TIMEZONE } = require('../../utils/formatTime')
 const app = getApp()
 
 Page({
-  data: {
-    tasks: [],
-    loading: false,
-    error: '',
-  },
+  data: { tasks: [], zone: ENTERPRISE_TIMEZONE, loading: true, error: '' },
 
-  onShow() {
-    if (!app.requireAccess()) {
-      return
+  async onShow() {
+    if (!app.requireAccess()) return
+    const load = this.currentLoad = {}
+    this.setData({ loading: true, error: '', tasks: [] })
+    try {
+      const tasks = await request('/exams/tasks')
+      if (this.currentLoad === load) this.setData({ tasks: tasks.map(taskSummary), loading: false })
+    } catch (err) {
+      if (this.currentLoad === load) this.setData({ error: err.message, loading: false })
     }
-    this.loadTasks()
-  },
-
-  loadTasks() {
-    this.setData({ loading: true, error: '' })
-    wx.request({
-      url: `${app.globalData.apiBase}/exams/tasks`,
-      header: { Authorization: `Bearer ${app.globalData.token}` },
-      success: (res) => {
-        if (res.statusCode === 200 && res.data?.data) {
-          const tasks = res.data.data.map((t) => ({
-            ...t,
-            id: t.id || t.examId,
-            domain: examDomain(t),
-            statusHint: examStatusHint(t),
-          }))
-          this.setData({ tasks })
-        } else {
-          this.setData({ error: res.data?.error?.message || '加载失败' })
-        }
-      },
-      fail: () => {
-        this.setData({ error: '网络错误' })
-      },
-      complete: () => {
-        this.setData({ loading: false })
-      },
-    })
   },
 
   onTaskTap(e) {
     const id = e.currentTarget.dataset.id
-    if (id) {
-      wx.navigateTo({ url: `/pages/exam-detail/exam-detail?id=${id}` })
-    }
+    if (id) wx.navigateTo({ url: '/pages/exam-detail/exam-detail?id=' + id })
+  },
+
+  onCopyCode(e) {
+    const task = this.data.tasks.find(t => t.id === e.currentTarget.dataset.id)
+    copyExam(task?.examCode, '考试码')
   },
 })

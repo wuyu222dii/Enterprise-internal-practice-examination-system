@@ -1,5 +1,7 @@
 package com.examsystem;
 
+import com.examsystem.modules.exam.repository.ExamAttemptRepository;
+import com.examsystem.modules.exam.repository.ExamRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -32,6 +34,12 @@ class PublishExamIntegrationTest {
 
     @Autowired
     private ObjectMapper objectMapper;
+
+    @Autowired
+    private ExamRepository exams;
+
+    @Autowired
+    private ExamAttemptRepository attempts;
 
     @Test
     void overlappingRulesFailPreflight() throws Exception {
@@ -139,7 +147,8 @@ class PublishExamIntegrationTest {
                           "summaryVisible": true,
                           "passingScoreVisible": true,
                           "passConclusionVisible": false,
-                          "showAnswers": true
+                          "showExplanation": true,
+                          "perItemReviewAllowed": true
                         }
                         """
         );
@@ -173,6 +182,25 @@ class PublishExamIntegrationTest {
                         .header("Authorization", "Bearer " + examToken)
                         .header("Idempotency-Key", UUID.randomUUID().toString()))
                 .andExpect(status().isUnprocessableEntity());
+
+        var exam = exams.findById(examId).orElseThrow();
+        exam.setStopAttemptAt(Instant.now().minusSeconds(25));
+        exams.save(exam);
+        mockMvc.perform(get("/exams/records").header("Authorization", "Bearer " + examToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].attemptId").value(attemptId))
+                .andExpect(jsonPath("$.data.items[0].isOfficialAttempt").value(true))
+                .andExpect(jsonPath("$.data.items[0].visibility.perItemReviewAllowed").value(true))
+                .andExpect(jsonPath("$.data.items[0].items").doesNotExist());
+        assertThat(attempts.findById(attemptId).orElseThrow().getReviewDisclosedAt()).isNull();
+        mockMvc.perform(get("/attempts/" + attemptId + "/result").header("Authorization", "Bearer " + examToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.visibility.showExplanation").value(true))
+                .andExpect(jsonPath("$.data.items[0].stem").isNotEmpty())
+                .andExpect(jsonPath("$.data.items[0].standardAnswer").doesNotExist())
+                .andExpect(jsonPath("$.data.items[0].userAnswer").doesNotExist())
+                .andExpect(jsonPath("$.data.items[0].isCorrect").doesNotExist());
+        assertThat(attempts.findById(attemptId).orElseThrow().getReviewDisclosedAt()).isNotNull();
     }
 
     @Test

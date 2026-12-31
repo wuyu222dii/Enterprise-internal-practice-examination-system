@@ -1,5 +1,7 @@
+import Dialog from '../Dialog'
+import { confirmAction } from '../confirmAction'
 import { useEffect, useState } from 'react'
-import { ApiError, apiFetch } from '../api/client'
+import { ApiError, apiFetch, getStoredSession } from '../api/client'
 import { FiveDomainStatus } from '../FiveDomainStatus'
 import { Link, useSearchParams } from 'react-router-dom'
 import { publishedExams, type ExamSummary } from '../api/exams'
@@ -48,6 +50,7 @@ export default function MonitorPage() {
   const [rejectTarget, setRejectTarget] = useState<OutageEvent | null>(null)
   const [rejectReason, setRejectReason] = useState('')
 
+  const [updated, setUpdated] = useState('')
   const [refresh, setRefresh] = useState(0)
 
   useEffect(() => {
@@ -65,20 +68,26 @@ export default function MonitorPage() {
     if (!examId) return
     const controller = new AbortController()
     const { signal } = controller
+    const canReadEvents = getStoredSession<{hasOutageDisposition: boolean}>()?.hasOutageDisposition
     Promise.all([
       apiFetch<ExamStatsData>(`/admin/exams/${encodeURIComponent(examId)}/monitor`, { signal }),
-      apiFetch<PagedOutageEvents>('/admin/outage-events?page=1&pageSize=100', { signal }).catch(err => {
+      canReadEvents ? apiFetch<PagedOutageEvents>('/admin/outage-events?page=1&pageSize=100', { signal }).catch(err => {
         if (err instanceof ApiError && err.status === 403) return null
         throw err
-      }),
+      }) : null,
     ]).then(([stats, events]) => {
       if (signal.aborted) return
       setTimeZone(stats.meta.timezone)
       setMonitor(stats.data)
+      setUpdated(stats.meta.serverNow)
       setCanManage(Boolean(events))
       setOutages(events?.data.items.filter(item => item.affectedExamIds.includes(examId)) ?? [])
     }).catch(err => {
-      if (!signal.aborted) setError(err instanceof Error ? err.message : '加载监控数据失败')
+      if (signal.aborted) return
+      setMonitor(null)
+      setCanManage(false)
+      setOutages([])
+      setError(err instanceof Error ? err.message : '加载监控数据失败')
     })
     return () => controller.abort()
   }, [examId, refresh])
@@ -86,6 +95,8 @@ export default function MonitorPage() {
   function refreshMonitor() {
     setError('')
     setMonitor(null)
+    setOutages([])
+    setCanManage(false)
     setRefresh(value => value + 1)
   }
 
@@ -94,7 +105,7 @@ export default function MonitorPage() {
       setError('请填写员工可见说明及内部原因')
       return
     }
-    if (!window.confirm('取消整场考试后无法恢复。确定取消并保留历史记录吗？')) return
+    if (!await confirmAction('取消「' + selectedExam?.title + '」后无法恢复。确定取消并保留历史记录吗？', '取消整场考试')) return
     setCancelling(true)
     try {
       await apiFetch('/admin/exams/' + examId + '/cancel', {
@@ -111,7 +122,18 @@ export default function MonitorPage() {
     }
   }
 
+  function clearRevokedAccess(err: unknown) {
+    if (err instanceof ApiError && err.status === 403) {
+      setOutages([])
+      setCanManage(false)
+      setReviewing(null)
+      setRejectTarget(null)
+    }
+  }
+
   async function openReview(event: OutageEvent) {
+    setError('')
+    setConfirmingId(event.id)
     try {
       const { data } = await apiFetch<OutageEvent>('/admin/outage-events/' + event.id)
       if (data.phase !== 'awaitingConfirmation' || data.lockedExamIds.length) {
@@ -121,13 +143,16 @@ export default function MonitorPage() {
       setReviewing(data)
       setNote('')
     } catch (err) {
+      clearRevokedAccess(err)
       setError(err instanceof Error ? err.message : '读取提案失败')
+    } finally {
+      setConfirmingId('')
     }
   }
 
   async function handleConfirmProposal(event: OutageEvent) {
     if (!note.trim()) return
-    if (!window.confirm(`确认故障事件 ${event.id} 的提案 v${event.latestProposalVersion}？确认后考试将按提案恢复运行。`)) return
+    if (!await confirmAction(`确认故障事件 ${event.id} 的提案 v${event.latestProposalVersion}？确认后考试将按提案恢复运行。`, '确认补时')) return
     setConfirmingId(event.id)
     setError('')
     setSuccess('')
@@ -144,6 +169,7 @@ export default function MonitorPage() {
       refreshMonitor()
     } catch (err) {
       setReviewing(null)
+      clearRevokedAccess(err)
       setError(err instanceof Error ? err.message : '确认失败')
     } finally {
       setConfirmingId('')
@@ -172,6 +198,7 @@ export default function MonitorPage() {
       setRejectReason('')
       refreshMonitor()
     } catch (err) {
+      clearRevokedAccess(err)
       setError(err instanceof Error ? err.message : '驳回失败')
     } finally {
       setRejectingId('')
@@ -193,34 +220,24 @@ export default function MonitorPage() {
     <div className="page">
       <header className="page-header">
         <h1>考试监控</h1>
-        <p className="page-desc">分别核对应考人员和有效成绩。暂停后，需确认故障补时提案才能恢复考试。</p>
+        <p className="page-desc">{monitor && updated ? '更新于 ' + formatEnterpriseTime(updated, timeZone) : '查看考试进度、成绩与故障状态'}</p>
+        <div className="page-actions">
+          <button type="button" disabled={loading || !!confirmingId || cancelling} onClick={refreshMonitor}>
+            刷新监控
+          </button>
+        </div>
       </header>
 
-      {error && <p className="form-error">{error}</p>}
-      {success && <p className="form-success">{success}</p>}
-      {resultLocked && !cancelled && (
-        <section className="card">
-          <p className="locked-banner" role="alert">观察窗失守，本场结果已锁定。必须取消整场考试，随后人工新建。</p>
-          <label className="field">员工可见说明<textarea value={publicReason} onChange={e => setPublicReason(e.target.value)} /></label>
-          <label className="field">内部原因<textarea value={internalReason} onChange={e => setInternalReason(e.target.value)} /></label>
-          <button className="btn-primary" type="button" disabled={cancelling} onClick={() => void cancelLocked()}>取消整场考试</button>
-        </section>
-      )}
-      {resultLocked && cancelled && <p>已取消该场考试。<Link to="/exams/wizard">新建考试</Link></p>}
-
-      <section className="card">
-        <h2>选择考试</h2>
-        <div className="inline-form">
-          <label>
-            考试
-            <select value={examId} onChange={(e) => {
+      <div className="monitor-select">
+            <select aria-label="选择考试" value={examId} onChange={(e) => {
               setParams({ examId: e.target.value })
               setSuccess('')
               setPublicReason('')
               setInternalReason('')
               setOutages([])
+              setCanManage(false)
               setError('')
-            }} disabled={loading || cancelling}>
+            }} disabled={loading || cancelling || !!confirmingId}>
               <option value="" disabled>请选择考试</option>
               {exams.map((exam) => (
                 <option key={exam.id} value={exam.id}>
@@ -229,15 +246,23 @@ export default function MonitorPage() {
                 </option>
               ))}
             </select>
-          </label>
-          <button type="button" className="btn-secondary" disabled={!examId} onClick={refreshMonitor}>
-            刷新监控
-          </button>
-          {selectedExam && <Link to={`/scores?examId=${selectedExam.id}`}>查看成绩</Link>}
-        </div>
-      </section>
+          {selectedExam && <Link to={'/scores?examId=' + encodeURIComponent(selectedExam.id)}>查看成绩 →</Link>}
+      </div>
+      {!monitor && !error && (loading || examId) && <p role="status" className="stub-note">正在获取监控数据…</p>}
 
-      {!loading && !examId && <p className="stub-note">暂无已发布考试，请在考试列表中查看其他场次。</p>}
+      {error && <p className="form-error" role="alert">{error}</p>}
+      {success && <p className="form-success" role="status">{success}</p>}
+      {resultLocked && !cancelled && (
+        <section className="card">
+          <p className="locked-banner" role="alert">观察窗失守，本场结果已锁定。必须取消整场考试，随后人工新建。</p>
+          <label className="field">员工可见说明<textarea value={publicReason} onChange={e => setPublicReason(e.target.value)} /></label>
+          <label className="field">内部原因<textarea value={internalReason} onChange={e => setInternalReason(e.target.value)} /></label>
+          <button className="btn-danger" type="button" disabled={cancelling} onClick={() => void cancelLocked()}>取消整场考试</button>
+        </section>
+      )}
+      {resultLocked && cancelled && <p>已取消该场考试。<Link to="/exams/wizard">新建考试</Link></p>}
+
+      {!loading && !error && !examId && <p className="stub-note">暂无已发布考试，请在考试列表中查看其他场次。</p>}
       {monitor && selectedExam && (
         <section className="card monitor-dense">
           <h2>监控概览</h2>
@@ -247,16 +272,19 @@ export default function MonitorPage() {
             resultLocked={resultLocked}
             resultState={selectedExam.resultState}
             participationLabel={participationLabel}
+            attemptCount={monitor.attemptCount}
           />
-          <p className="page-desc">尝试总数 {monitor.attemptCount}</p>
+
           <ExamStats data={monitor} />
           {paused && !cancelled && !resultLocked && (
-            <p className="page-desc">考试已暂停。恢复只能走下方故障提案确认，不能由管理员强制恢复。</p>
+            <p className="page-desc">{canManage
+              ? '考试已暂停。技术恢复后，请在下方复核补时提案。'
+              : '考试已暂停。请联系具备故障处置权限的管理员复核补时提案。'}</p>
           )}
         </section>
       )}
 
-      {canManage && <section className="card">
+      {monitor && canManage && <section className="card">
         <h2>本场故障事件</h2>
         {outages.length === 0 ? (
           <p className="stub-note">暂无故障事件</p>
@@ -318,8 +346,7 @@ export default function MonitorPage() {
       </section>}
 
       {reviewing && (
-        <div className="modal-overlay" role="dialog" aria-modal="true">
-          <div className="modal-card">
+        <Dialog label="复核故障提案" onDismiss={() => setReviewing(null)} busy={!!confirmingId} error={error}>
             <h2>复核故障提案 v{reviewing.latestProposalVersion}</h2>
             <p>受影响场次 {reviewing.affectedExamIds.join('、')}</p>
             <p>影响开始 {formatEnterpriseTime(reviewing.candidateStartedAt, timeZone)}</p>
@@ -331,13 +358,11 @@ export default function MonitorPage() {
               <button type="button" className="btn-secondary" disabled={!!confirmingId} onClick={() => setReviewing(null)}>返回</button>
               <button type="button" className="btn-primary" disabled={!!confirmingId || !note.trim()} onClick={() => void handleConfirmProposal(reviewing)}>确认提案</button>
             </div>
-          </div>
-        </div>
+        </Dialog>
       )}
 
       {rejectTarget && (
-        <div className="modal-overlay" role="dialog" aria-modal="true">
-          <div className="modal-card">
+        <Dialog label="驳回故障提案" onDismiss={() => setRejectTarget(null)} busy={!!rejectingId} error={error}>
             <h2>驳回故障提案</h2>
             <p className="page-desc">事件 {rejectTarget.id} · v{rejectTarget.latestProposalVersion}</p>
             <label className="field">
@@ -359,15 +384,14 @@ export default function MonitorPage() {
               </button>
               <button
                 type="button"
-                className="btn-primary"
+                className="btn-danger"
                 onClick={() => void handleRejectProposal()}
-                disabled={Boolean(rejectingId)}
+                disabled={Boolean(rejectingId) || !rejectReason.trim()}
               >
                 {rejectingId ? '驳回中…' : '确认驳回'}
               </button>
             </div>
-          </div>
-        </div>
+        </Dialog>
       )}
     </div>
   )

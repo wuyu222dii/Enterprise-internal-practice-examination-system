@@ -1,68 +1,26 @@
-<view class="container">
-  <view class="card">
-    <view class="title">学习记录</view>
-    <view class="subtitle">练习、模拟与正式考试提交事实</view>
-
-    <view class="tabs">
-      <view class="tab {{tab === 'practice' ? 'active' : ''}}" data-tab="practice" bindtap="onTabChange">练习</view>
-      <view class="tab {{tab === 'mock' ? 'active' : ''}}" data-tab="mock" bindtap="onTabChange">模拟</view>
-      <view class="tab {{tab === 'exam' ? 'active' : ''}}" data-tab="exam" bindtap="onTabChange">正式考试</view>
+<view class="page">
+  <view class="tabs">
+    <view class="segments">
+      <button wx:for="{{tabs}}" wx:key="id" class="{{tab === item.id ? 'active' : ''}}" bindtap="onTabChange" data-tab="{{item.id}}">{{item.label}}</button>
     </view>
-
-    <view wx:if="{{loading}}">加载中…</view>
-    <view wx:if="{{error}}" class="error">{{error}}</view>
-
-    <view wx:if="{{tab === 'practice'}}">
-      <view
-        wx:for="{{practiceRecords}}"
-        wx:key="id"
-        class="record-item"
-        data-id="{{item.id}}"
-        data-status="{{item.status}}"
-        bindtap="onOpenPracticeReview"
-      >
-        <view class="record-title">练习 · {{item.questionCount}} 题</view>
-        <view class="record-meta">{{item.status}} · {{item.mode}} · {{item.createdAt}}</view>
-      </view>
-      <view wx:if="{{!loading && practiceRecords.length === 0}}" class="stub">暂无练习记录</view>
-    </view>
-
-    <view wx:if="{{tab === 'mock'}}">
-      <view
-        wx:for="{{mockRecords}}"
-        wx:key="id"
-        class="record-item"
-        data-id="{{item.id}}"
-        data-status="{{item.status}}"
-        bindtap="onOpenMockReview"
-      >
-        <view class="record-title">模拟 · {{item.questionCount}} 题</view>
-        <view class="record-meta">{{item.status}} · {{item.durationMinutes}} 分钟 · {{item.startedAt}}</view>
-      </view>
-      <view wx:if="{{!loading && mockRecords.length === 0}}" class="stub">暂无模拟记录</view>
-    </view>
-
-    <view wx:if="{{tab === 'exam'}}">
-      <view
-        wx:for="{{examRecords}}"
-        wx:key="attemptId"
-        class="record-item"
-        data-id="{{item.attemptId}}"
-        data-review="{{item.canReview ? 1 : 0}}"
-        bindtap="onOpenExamReview"
-      >
-        <view class="record-title">{{item.examTitle || '正式考试'}} · 第 {{item.attemptNumber}} 次</view>
-        <view class="record-meta">{{item.lifecycleLabel}} · {{item.fact}}</view>
-        <view class="record-meta" wx:if="{{item.submittedAtText}}">提交时间 {{item.submittedAtText}}</view>
-        <view class="record-meta" wx:if="{{item.summary}}">{{item.summary}}</view>
-        <view class="record-notice" wx:if="{{item.notice}}">{{item.notice}}</view>
-        <view class="record-meta" wx:if="{{item.opportunity}}">{{item.opportunity}}</view>
-        <view class="record-meta" wx:if="{{item.canReview}}">查看逐题复盘</view>
-      </view>
-      <button wx:if="{{examHasMore}}" loading="{{loading}}" bindtap="onMoreExams">加载更多考试记录</button>
-      <view wx:if="{{!loading && examRecords.length === 0}}" class="stub">暂无正式考试记录</view>
-    </view>
-
-    <navigator url="/pages/account/account" open-type="switchTab" class="back-link">返回我的</navigator>
+    <view wx:if="{{!loading && !error}}" class="row help-text"><text>共 {{total}} 条</text><text>企业时区 {{zone}}</text></view>
   </view>
+  <view class="stub" wx:if="{{loading}}">正在读取记录…</view>
+  <view wx:elif="{{error}}" class="error">{{error}}<button bindtap="onRetry">重新加载</button></view>
+  <view class="stub" wx:elif="{{!records.length}}">此分类暂无记录</view>
+  <view wx:for="{{records}}" wx:key="id" class="card" data-id="{{item.id}}" bindtap="onOpenReview">
+    <view class="row"><view class="card-title">{{item.title}}</view><text class="tag">{{item.status}}</text></view>
+    <view class="card-meta">{{item.meta}}</view>
+    <view class="card-meta" wx:if="{{item.time}}">{{item.time}}</view>
+    <view class="result" wx:if="{{item.summary}}">{{item.summary}}</view>
+    <view class="notice" wx:if="{{item.notice}}">{{item.notice}}</view>
+    <view class="card-meta" wx:if="{{item.opportunity}}">{{item.opportunity}}</view>
+    <view class="action" aria-role="button" wx:if="{{item.canReview || item.active}}">{{item.active ? '继续作答' : '查看复盘'}} ›</view>
+  </view>
+  <view class="row pager" wx:if="{{total > 20}}">
+    <button disabled="{{page === 1}}" bindtap="onPrev">上一页</button>
+    <text>第 {{page}} 页</text>
+    <button disabled="{{!hasMore}}" bindtap="onMore">下一页</button>
+  </view>
+  <navigator url="/pages/account/account" open-type="switchTab" class="back-link">返回我的</navigator>
 </view>

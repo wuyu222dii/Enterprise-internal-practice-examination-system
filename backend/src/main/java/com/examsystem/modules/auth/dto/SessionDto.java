@@ -11,6 +11,7 @@ public record SessionDto(
         boolean hasOutageDisposition,
         boolean mustChangePassword,
         boolean miniProgramBound,
+        boolean wechatMatched,
         String phoneMasked
 ) {
 }

@@ -1,71 +1,37 @@
-import { NavLink, Outlet, useNavigate } from 'react-router-dom'
-import { clearAuth, getStoredSession } from '../api/client'
-
-interface SessionDto {
-  displayName: string
-  employeeNo: string
-}
-
-const navGroups = [
-  {
-    label: '组织与员工',
-    items: [
-      { to: '/departments', label: '部门管理' },
-      { to: '/employees', label: '员工管理' },
-    ],
-  },
-  {
-    label: '题库',
-    items: [
-      { to: '/question-banks', label: '题库管理' },
-      { to: '/import', label: '题目导入' },
-      { to: '/import/tasks', label: '导入任务' },
-    ],
-  },
-  {
-    label: '考试',
-    items: [
-      { to: '/exams', label: '考试管理' },
-      { to: '/monitor', label: '考试监控' },
-      { to: '/scores', label: '成绩报表' },
-    ],
-  },
-  {
-    label: '审计',
-    items: [{ to: '/audit', label: '审计日志' }],
-  },
-]
+import { useEffect } from 'react'
+import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom'
+import { getStoredSession, logout } from '../api/client'
+import { groups, rememberSection, sectionFor, type AdminIdentity } from './navigation'
 
 export default function AdminLayout() {
   const navigate = useNavigate()
-  const session = getStoredSession<SessionDto>()
+  const { pathname } = useLocation()
+  const session = getStoredSession<AdminIdentity>()
+  const current = sectionFor(pathname)
+  const group = groups.find(g => g.items.some(item => item.to === current))
+  const section = group?.items.find(item => item.to === current)
 
-  function handleLogout() {
-    clearAuth()
-    navigate('/login', { replace: true })
-  }
+  useEffect(() => {
+    rememberSection(getStoredSession<AdminIdentity>(), pathname)
+    const main = document.getElementById('content')
+    main?.focus({ preventScroll: true })
+    window.scrollTo(0, 0)
+  }, [pathname])
 
   return (
     <div className="admin-layout">
+      <a href="#content" className="skip">跳到主要内容</a>
       <aside className="sidebar">
-        <div className="sidebar-brand">
-          <span className="brand-title">考试系统</span>
-          <span className="brand-sub">管理后台</span>
-        </div>
-        <nav className="sidebar-nav">
-          {navGroups.map((group) => (
-            <div key={group.label} className="nav-group">
-              <p className="nav-group-label">{group.label}</p>
-              {group.items.map((item) => (
-                <NavLink
-                  key={item.to}
-                  to={item.to}
-                  className={({ isActive }) =>
-                    isActive ? 'nav-link active' : 'nav-link'
-                  }
-                >
+        <div className="sidebar-brand"><img src="/favicon.svg" alt="" width="29" height="29"/>考试系统<span>管理</span></div>
+        <nav className="sidebar-nav" aria-label="后台导航">
+          {groups.map(({ label, items }) => (
+            <div key={label} className="nav-group">
+              <p className="nav-group-label">{label}</p>
+              {items.map(item => (
+                <Link key={item.to} to={item.to} className="nav-link" aria-current={current === item.to ? 'page' : undefined}>
+                  <svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d={item.icon}/></svg>
                   {item.label}
-                </NavLink>
+                </Link>
               ))}
             </div>
           ))}
@@ -73,14 +39,13 @@ export default function AdminLayout() {
       </aside>
       <div className="main-area">
         <header className="top-bar">
-          <div className="top-bar-user">
-            {session ? `${session.displayName}（${session.employeeNo}）` : '管理员'}
-          </div>
-          <button type="button" className="btn-text" onClick={handleLogout}>
-            退出
-          </button>
+          <div className="breadcrumb">{group?.label}<span aria-hidden="true">/</span>{section && <strong>{section.label}</strong>}</div>
+          <span className="avatar" aria-hidden="true">{session?.displayName?.slice(0, 1) || '管'}</span>
+          <span className="user-name">{session?.displayName || '管理员'}</span>
+          <span className="user-no">{session?.employeeNo}</span>
+          <button type="button" className="btn-text" onClick={() => { logout(); navigate('/login', { replace: true }) }}>退出</button>
         </header>
-        <main className="main-content">
+        <main id="content" className="main-content" tabIndex={-1}>
           <Outlet />
         </main>
       </div>

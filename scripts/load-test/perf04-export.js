@@ -1,85 +1,69 @@
-// PERF-04: trigger the dual-worksheet export at capacity and time it end to end.
-// Target (requirement 17.2): 2,000 employees x 10 attempts completes within 5 minutes, with the
-// summary sheet holding one row per assignee and the detail sheet one row per attempt (REP-02).
-//
-// EXAM_ID=<id> k6 run scripts/load-test/perf04-export.js
+// PERF-04 and the CAP-01 score summary both use the independent 2,000 x 10 result fixture.
 import http from 'k6/http';
 import { check, sleep } from 'k6';
-import { Trend } from 'k6/metrics';
-import { BASE, EXAM_ID, jsonHeaders, loginAdmin } from './lib/capacity.js';
+import { Counter, Trend } from 'k6/metrics';
+import { BASE, EXAM_ID, jsonHeaders, loginAdmin, observe } from './lib/capacity.js';
 
-const TIMEOUT_SECONDS = Number(__ENV.EXPORT_TIMEOUT_SECONDS || 300);
-
+// Existing isolated samples prepared before the fixture change have a different known distribution.
+const legacy = __ENV.LEGACY_EXPORT_FIXTURE === '1';
+const summaryDuration = new Trend('score_summary_duration', true);
 const exportDuration = new Trend('export_total_duration_ms', true);
 const downloadDuration = new Trend('export_download_duration_ms', true);
+const verified = new Counter('completed_exports');
 
 export const options = {
   scenarios: {
-    export: {
-      executor: 'shared-iterations',
-      vus: 1,
-      iterations: 1,
-      maxDuration: `${TIMEOUT_SECONDS + 120}s`,
-    },
+    export: { executor: 'shared-iterations', vus: 1, iterations: 1, maxDuration: '10m' },
   },
+  maxRedirects: 0,
   thresholds: {
-    'export_total_duration_ms': [`p(100)<${TIMEOUT_SECONDS * 1000}`],
+    score_summary_duration: ['p(95)<=3000'],
+    export_total_duration_ms: ['max<=300000'],
+    completed_exports: ['count==1'],
+    checks: ['rate==1'],
+    service_failures: ['rate<=0.001'],
   },
 };
 
 export default function () {
   const token = loginAdmin();
-  if (!check(token, { 'admin logged in': (t) => Boolean(t) })) {
-    return;
-  }
+  if (!check(token, { 'capacity admin signed in': Boolean })) return;
   const headers = jsonHeaders(token);
+  for (let i = 0; i < 20; i++) {
+    const summary = observe(http.get(`${BASE}/admin/exams/${EXAM_ID}/scores/summary`, {
+      headers, tags: { name: 'scoreSummary' },
+    }));
+    summaryDuration.add(summary.timings.duration);
+    const data = summary.status === 200 && summary.json('data');
+    if (!check(data, { 'official scores match 2000 x 10 fixture': d =>
+        d?.examId === EXAM_ID && d.participation?.assignedCount === 2000
+        && d.participation.completedCount === 2000 && d.attemptCount === 20000
+        && d.results?.officialValidCount === 2000 && d.results.passedCount === (legacy ? 1960 : 2000)
+        && d.results.averageScore === (legacy ? 82.6 : 79.5) && d.results.minScore === (legacy ? 59 : 60) && d.results.maxScore === 99 })) return;
+  }
 
   const started = Date.now();
-  const createRes = http.post(`${BASE}/admin/exams/${EXAM_ID}/exports`, null, {
-    headers,
-    tags: { name: 'createExport' },
-  });
-  if (!check(createRes, { 'export accepted': (r) => r.status === 202 })) {
-    return;
-  }
-  const jobId = createRes.json('data.jobId');
-
-  let status = 'pending';
-  for (let elapsed = 0; elapsed < TIMEOUT_SECONDS; elapsed += 2) {
-    const jobRes = http.get(`${BASE}/admin/exports/${jobId}`, {
-      headers,
-      tags: { name: 'pollExport' },
-    });
-    status = jobRes.json('data.status');
-    if (status === 'completed' || status === 'failed') {
-      break;
-    }
-    sleep(2);
+  const create = observe(http.post(`${BASE}/admin/exams/${EXAM_ID}/exports`, null, {
+    headers, tags: { name: 'createExport' },
+  }));
+  if (!check(create, { 'export accepted': r => r.status === 202 })) return;
+  const jobId = create.json('data.jobId');
+  let status;
+  while (Date.now() - started < 300000) {
+    const job = observe(http.get(`${BASE}/admin/exports/${jobId}`, { headers, tags: { name: 'pollExport' } }));
+    if (!check(job, { 'job readable': r => r.status === 200 && r.json('data.jobId') === jobId })) return;
+    status = job.json('data.status');
+    if (status === 'completed' || status === 'failed') break;
+    sleep(1);
   }
   exportDuration.add(Date.now() - started);
+  if (!check(status, { 'export completed': s => s === 'completed' })) return;
 
-  if (!check(status, { 'export completed': (s) => s === 'completed' })) {
-    console.error(`export job ${jobId} ended as ${status}`);
-    return;
-  }
-
-  const downloadRes = http.get(`${BASE}/admin/exports/${jobId}/download`, {
-    headers,
-    tags: { name: 'downloadExport' },
-    responseType: 'binary',
-  });
-  downloadDuration.add(downloadRes.timings.duration);
-  check(downloadRes, {
-    'download 200': (r) => r.status === 200,
-    'download is a workbook': (r) => r.body.byteLength > 0,
-  });
-
-  console.log(
-    `export ${jobId} completed in ${((Date.now() - started) / 1000).toFixed(1)}s, ` +
-      `${downloadRes.body.byteLength} bytes`,
-  );
-  console.log(
-    'verify row counts: unzip the workbook and compare 官方成绩汇总 rows to the assignee count ' +
-      'and 全部尝试明细 rows to select count(*) from exam_attempts where exam_id = the exam under test',
-  );
+  const workbook = observe(http.get(`${BASE}/admin/exports/${jobId}/download`, {
+    headers, tags: { name: 'downloadExport' }, responseType: 'binary',
+  }));
+  downloadDuration.add(workbook.timings.duration);
+  if (!check(workbook, { 'nonempty workbook': r => r.status === 200 && r.body?.byteLength > 0 })) return;
+  verified.add(1);
+  console.log(`job=${jobId}`);
 }

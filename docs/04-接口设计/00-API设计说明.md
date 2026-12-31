@@ -125,10 +125,9 @@ HTTP 状态码与业务错误码配合使用：4xx/5xx 表示传输或授权层�
 | `POST /auth/logout` | 注销当前会话 |
 | `GET /auth/session` | 查询当前会话与权限摘要 |
 
-会话载体（实现二选一，OpenAPI 中均定义）：
+使用 `Authorization: Bearer <token>`。服务端按 Redis 会话中的用途、实际账号权限和资源归属授权。缺少用途的旧会话必须重新登录。令牌不得写进考试地址。
 
-- **Cookie：** `Set-Cookie: session=<token>; HttpOnly; Secure; SameSite=Strict`
-- **Bearer：** `Authorization: Bearer <token>`
+网关按监听入口覆盖 `X-Exam-Entry` 和 `X-Exam-Gateway`。浏览器和小程序不发送这两个内部头。外网仅开放小程序的账号、练习、模拟和本人考试查询。内网还可分别签发考试与管理会话，详见[三端接口范围](./08-接口与页面映射表.md#11-网络入口与会话用途)。
 
 ### 3.2 首登与安全
 

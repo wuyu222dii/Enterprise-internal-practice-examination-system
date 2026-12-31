@@ -11,43 +11,26 @@
 set -euo pipefail
 
 BASE="${BASE_URL:-http://localhost:8088/api/v1}"
-ADMIN_NO="${ADMIN_NO:-ADMIN001}"
-# seed-capacity.sql resets ADMIN001 to this password.
+ADMIN_NO=CAPADMIN
+# Synthetic test administrator on the isolated capacity fixture.
 ADMIN_PASSWORD="${ADMIN_PASSWORD:-Admin@123}"
-ASSIGNEE_COUNT="${ASSIGNEE_COUNT:-2000}"
-RULE_LINES="${RULE_LINES:-50}"
-DRAW_PER_LINE="${DRAW_PER_LINE:-2}"
+ASSIGNEE_COUNT=2000
+RULE_LINES=50
+DRAW_PER_LINE=2
 
 log() { printf '%s\n' "$*" >&2; }
 
 api() {
   local method="$1" path="$2" body="${3:-}"
-  if [[ -n "$body" ]]; then
-    curl -fsS -X "$method" "$BASE$path" \
-      -H "Authorization: Bearer $TOKEN" \
-      -H 'Content-Type: application/json' \
-      --data-binary "$body"
-  else
-    curl -fsS -X "$method" "$BASE$path" -H "Authorization: Bearer $TOKEN"
-  fi
+  printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -fsS -X "$method" "$BASE$path" \
+    -H @- -H 'Content-Type: application/json' --data-binary "$body"
 }
 
-# --- login (tolerates the bootstrap must-change-password state) -----------------
-login() {
-  local password="$1"
-  curl -sS -X POST "$BASE/auth/login" -H 'Content-Type: application/json' \
-    -d "{\"employeeNo\":\"$ADMIN_NO\",\"password\":\"$password\",\"clientType\":\"adminWeb\"}"
-}
-
-response="$(login "$ADMIN_PASSWORD")"
-TOKEN="$(printf '%s' "$response" | jq -r '.data.token // empty')"
-if [[ -z "$TOKEN" ]]; then
-  log "admin login failed: $response"
-  log "run scripts/load-test/seed-capacity.sql first; it resets ADMIN001 to a known password"
-  exit 1
-fi
+TOKEN="$(ADMIN_PASSWORD="$ADMIN_PASSWORD" jq -nc \
+  '{employeeNo:"CAPADMIN",password:env.ADMIN_PASSWORD,clientType:"adminWeb"}' |
+  curl -fsS "$BASE/auth/login" -H 'Content-Type: application/json' --data-binary @- |
+  jq -er '.data | select(.session.employeeId=="emp_load_admin") | .token')"
 log "logged in as $ADMIN_NO"
-
 # --- create draft ---------------------------------------------------------------
 EXAM_ID="$(api POST /admin/exams \
   '{"title":"容量压测考试","description":"CAP-01 fixture"}' | jq -r '.data.id')"
@@ -75,39 +58,29 @@ RULES="$(jq -nc \
 api PUT "/admin/exams/$EXAM_ID/wizard/rules" "$RULES" >/dev/null
 log "configured $RULE_LINES rule lines"
 
-# 2,000 of the 5,000 capacity employees.
-ASSIGNEES="$(jq -nc --argjson count "$ASSIGNEE_COUNT" \
-  '{mode: "selected", employeeIds: [range(1; $count + 1) | "emp_cap_" + (.|tostring)]}')"
-start=$(python3 -c "import time; print(time.perf_counter())")
-api PUT "/admin/exams/$EXAM_ID/wizard/assignees" "$ASSIGNEES" >/dev/null
-log "assignees_seconds=$(python3 -c "import time; print(f'{time.perf_counter() - $start:.3f}')")"
-
 api PUT "/admin/exams/$EXAM_ID/wizard/visibility" \
-  '{"perItemReviewAllowed":true,"passingScoreVisible":true,"passConclusionVisible":true}' >/dev/null
+  '{"showScore":true,"showPassConclusion":true,"showAnswers":false,"showExplanation":false}' >/dev/null
 
-# --- preflight (CAP-01: 50 rules / 50,000 candidate versions, <= 30s) ----------
-start=$(python3 -c 'import time; print(time.perf_counter())')
+# Measure preview through the actual expansion in preflight, not just storing the draft ids.
+ASSIGNEES="$(jq -nc --argjson count "$ASSIGNEE_COUNT" \
+  '{mode:"selected",employeeIds:[range(1;$count+1) | "emp_cap_" + (.|tostring)]}')"
+clock_seconds() { python3 -c 'import time; print(time.perf_counter())'; }
+start=$(clock_seconds)
+api PUT "/admin/exams/$EXAM_ID/wizard/assignees" "$ASSIGNEES" >/dev/null
+preflight_start=$(clock_seconds)
 preflight="$(api POST "/admin/exams/$EXAM_ID/preflight")"
-preflight_seconds=$(python3 -c "import time; print(f'{time.perf_counter() - $start:.3f}')")
-ready="$(printf '%s' "$preflight" | jq -r '.data.ready')"
-if [[ "$ready" != "true" ]]; then
-  log "preflight not ready: $(printf '%s' "$preflight" | jq -c '.data.issues')"
+preview_end=$(clock_seconds)
+if ! jq -e '.data | .ready and .assigneeCount==2000 and .totalQuestions==100 and .totalScore==100' \
+    >/dev/null <<<"$preflight"; then
+  log "Incomplete preflight: $(jq -c '.data.issues' <<<"$preflight")"
   exit 1
 fi
-log "preflight ready in ${preflight_seconds}s (target <= 30s)"
-
-# --- publish (CAP-01: 2,000-assignee expansion, <= 10s) ------------------------
-start=$(python3 -c 'import time; print(time.perf_counter())')
 api POST "/admin/exams/$EXAM_ID/publish" >/dev/null
-publish_seconds=$(python3 -c "import time; print(f'{time.perf_counter() - $start:.3f}')")
-log "published in ${publish_seconds}s (target <= 30s for freeze)"
-
-log ""
-log "=== CAP-01 setup timings ==="
-log "preflight_seconds=${preflight_seconds}"
-log "publish_seconds=${publish_seconds}"
-log "Verify the assignee row count matches exactly ${ASSIGNEE_COUNT}:"
-log "  docker exec exam_system-postgres-1 psql -U exam -d exam_system -c \\"
-log "    \"select count(*) from exam_assignments a join exam_published_versions v on v.id=a.published_version_id where v.exam_id='$EXAM_ID';\""
-
+python3 - "$start" "$preflight_start" "$preview_end" "$(clock_seconds)" >&2 <<'CHECK'
+import sys
+start, preflight, preview, published = map(float,sys.argv[1:])
+print(f"CAP-01 assignees_preview_s={preview-start:.3f} preflight_freeze_s={published-preflight:.3f}")
+if preview-start > 10 or published-preflight > 30:
+    sys.exit("CAP-01 timing limit exceeded")
+CHECK
 printf '%s\n' "$EXAM_ID"

@@ -1,142 +1,107 @@
 <view class="page">
-  <block wx:if="{{view === 'menu' && !forceChange && !forceBind}}">
-    <view class="profile-hero">
+  <view class="error" wx:if="{{sessionError}}">无法确认账号状态，请重试或重新登录。<button bindtap="refreshSession">重试</button></view>
+  <block wx:if="{{view === 'menu' && !forceChange && !forceBind && !forceUnbind}}">
+    <view class="profile row">
       <view class="avatar">{{avatarInitial}}</view>
-      <view class="profile-meta">
+      <view class="menu-copy">
         <view class="header-title">{{displayName}}</view>
-        <view class="employee-no">{{employeeNo}}</view>
-        <view class="header-sub">{{miniProgramBound ? '微信已绑定' : '微信未绑定'}}</view>
+        <view class="header-sub">工号 {{employeeNo}}</view>
+        <text class="tag good" wx:if="{{miniProgramBound}}">微信已绑定</text>
       </view>
     </view>
-    <view class="body">
-      <view class="menu">
-        <view class="menu-item" bindtap="onOpenRecords">
-          <view class="menu-copy">
-            <view class="menu-title">学习记录</view>
-            <view class="menu-sub">练习 / 模拟 / 正式</view>
-          </view>
-          <text class="chevron">›</text>
-        </view>
-        <view class="menu-item" bindtap="onOpenWrongBook">
-          <view class="menu-copy">
-            <view class="menu-title">错题本</view>
-            <view class="menu-sub">重做历史错题</view>
-          </view>
-          <text class="chevron">›</text>
-        </view>
-        <view class="menu-item" bindtap="onOpenView" data-view="password">
-          <view class="menu-copy">
-            <view class="menu-title">修改密码</view>
-            <view class="menu-sub">定期更换更安全</view>
-          </view>
-          <text class="chevron">›</text>
-        </view>
-        <view class="menu-item" wx:if="{{!miniProgramBound}}" bindtap="onOpenView" data-view="bind">
-          <view class="menu-copy">
-            <view class="menu-title">绑定微信</view>
-            <view class="menu-sub">一对一绑定当前小程序身份</view>
-          </view>
-          <text class="chevron">›</text>
-        </view>
-        <view class="menu-item" wx:if="{{miniProgramBound}}" bindtap="onOpenView" data-view="unbind">
-          <view class="menu-copy">
-            <view class="menu-title danger">解绑小程序</view>
-            <view class="menu-sub">解绑后需重新绑定</view>
-          </view>
-          <text class="chevron">›</text>
-        </view>
-        <view class="menu-item" bindtap="onOpenView" data-view="about">
-          <view class="menu-copy">
-            <view class="menu-title">关于</view>
-            <view class="menu-sub">企业内部练习与考试</view>
-          </view>
-          <text class="chevron">›</text>
-        </view>
-      </view>
-      <button class="btn-ghost" bindtap="onLogout">退出登录</button>
+    <view class="section-title">学习记录</view>
+    <view class="card record-links">
+      <button class="btn-ghost" bindtap="onOpenRecords" data-tab="practice"><image src="/assets/tab/practice-active.png"/>练习</button>
+      <button class="btn-ghost" bindtap="onOpenRecords" data-tab="mock"><image src="/assets/tab/mock-active.png"/>模拟</button>
+      <button class="btn-ghost" bindtap="onOpenRecords" data-tab="exam"><image src="/assets/tab/exam-active.png"/>正式考试</button>
     </view>
+    <view class="menu">
+      <view class="menu-item" bindtap="onOpenWrongBook" aria-role="button"><text class="menu-title">错题本</text><text class="chevron">›</text></view>
+    </view>
+    <view class="section-title">账号安全</view>
+    <view class="menu">
+      <view class="menu-item" bindtap="onOpenView" data-view="password" aria-role="button"><text>修改密码</text><text class="chevron">›</text></view>
+      <view class="menu-item" bindtap="onOpenView" data-view="{{miniProgramBound ? 'unbind' : 'bind'}}" aria-role="button">
+        <view class="menu-copy">
+          <view>{{miniProgramBound ? '解绑或换绑微信' : '绑定微信'}}</view>
+          <view class="menu-sub">{{miniProgramBound ? '换绑需先解绑，再用新微信登录' : '使用预留手机号验证'}}</view>
+        </view>
+        <text class="chevron">›</text>
+      </view>
+      <view class="menu-item" bindtap="onOpenView" data-view="about" aria-role="button"><text>关于系统</text><text class="chevron">›</text></view>
+    </view>
+    <button bindtap="onLogout">退出登录</button>
   </block>
-
-  <view class="body" wx:else>
-    <view class="card">
-      <view class="card-title">{{forceChange ? '修改密码' : (forceBind ? '绑定微信后才能使用' : panelTitle)}}</view>
-      <view class="card-meta" wx:if="{{forceChange}}">首次登录须修改密码后才能继续使用</view>
-      <view class="card-meta" wx:if="{{forceBind}}">未绑定仅可使用本页完成激活，绑定后才能进入练习与任务</view>
-
-      <block wx:if="{{view === 'password' || forceChange}}">
-        <view class="field">
-          <text class="field-label">当前密码</text>
-          <input class="field-input" password value="{{currentPassword}}" bindinput="onCurrentPasswordInput" />
-        </view>
-        <view class="field">
-          <text class="field-label">新密码</text>
-          <input class="field-input" password placeholder="{{passwordHint}}" value="{{newPassword}}" bindinput="onNewPasswordInput" />
-        </view>
-        <view class="field">
-          <text class="field-label">确认新密码</text>
-          <input class="field-input" password value="{{confirmPassword}}" bindinput="onConfirmPasswordInput" />
-        </view>
-        <button class="btn-primary" loading="{{loading}}" bindtap="onChangePassword">保存密码</button>
-      </block>
-
-      <block wx:if="{{view === 'bind'}}">
-        <view class="help-text" wx:if="{{!phoneMasked}}">
-          当前账号档案没有手机号。请管理员在管理后台「员工 → 账号设置」填写后再绑定。
-        </view>
-        <block wx:else>
-          <view class="help-text">验证码将发送至档案手机号 {{phoneMasked}}。</view>
-          <view class="field">
-            <text class="field-label">绑定手机号</text>
-            <input class="field-input" type="number" value="{{bindPhone}}" bindinput="onBindPhoneInput" />
-          </view>
-          <button wx:if="{{bindStep === 'idle'}}" class="btn-primary" loading="{{bindLoading}}" bindtap="onSendBindSms">
-            发送验证码
-          </button>
-          <block wx:if="{{bindStep === 'verify' || bindStep === 'ready'}}">
-            <view class="field">
-              <text class="field-label">验证码</text>
-              <input class="field-input" value="{{bindCode}}" bindinput="onBindCodeInput" />
-            </view>
-            <button wx:if="{{bindStep === 'verify'}}" class="btn-primary" loading="{{bindLoading}}" bindtap="onVerifyBindSms">
-              验证
-            </button>
-            <button wx:if="{{bindStep === 'ready'}}" class="btn-primary" loading="{{bindLoading}}" bindtap="onBindMiniProgram">
-              完成绑定
-            </button>
-          </block>
-        </block>
-      </block>
-
-      <block wx:if="{{view === 'unbind'}}">
-        <view class="help-text">解绑后所有设备都会退出登录。换绑时，请重新登录并验证档案手机号。</view>
-        <view class="field">
-          <text class="field-label">绑定手机号</text>
-          <input class="field-input" type="number" value="{{unbindPhone}}" bindinput="onUnbindPhoneInput" />
-        </view>
-        <button wx:if="{{unbindStep === 'idle'}}" class="btn-primary" loading="{{bindLoading}}" bindtap="onSendUnbindSms">
-          发送解绑验证码
-        </button>
-        <block wx:if="{{unbindStep === 'verify' || unbindStep === 'ready'}}">
-          <view class="field">
-            <text class="field-label">验证码</text>
-            <input class="field-input" value="{{unbindCode}}" bindinput="onUnbindCodeInput" />
-          </view>
-          <button wx:if="{{unbindStep === 'verify'}}" class="btn-primary" loading="{{bindLoading}}" bindtap="onVerifyUnbindSms">
-            验证
-          </button>
-          <button wx:if="{{unbindStep === 'ready'}}" class="btn-primary" loading="{{bindLoading}}" bindtap="onUnbindMiniProgram">
-            确认解绑
-          </button>
-        </block>
-      </block>
-
-      <block wx:if="{{view === 'about'}}">
-        <view class="card-meta">企业内部练习与考试系统。小程序仅用于练习、模拟和正式任务查看，正式考试请在电脑端作答。</view>
-      </block>
-
-      <view class="error" wx:if="{{error}}">{{error}}</view>
-      <view class="success" wx:if="{{success}}">{{success}}</view>
-      <button wx:if="{{!forceChange && !forceBind}}" class="btn-ghost" bindtap="onBackMenu">返回</button>
+  <block wx:else>
+    <view class="header">
+      <image class="brand-mark" src="/assets/book.png"/>
+      <view class="header-title">{{panelTitle}}</view>
+      <view class="header-sub" wx:if="{{forceChange}}">首次登录，请先设置新密码。</view>
+      <view class="header-sub" wx:if="{{forceUnbind}}">当前微信与账号绑定的微信不一致。请切回原微信登录，或验证手机号后解除原绑定。</view>
+      <view class="header-sub" wx:if="{{forceBind}}">绑定后即可学习和查看考试任务。</view>
     </view>
-  </view>
+    <view class="card">
+      <block wx:if="{{view === 'password'}}">
+        <view class="field">
+          <view class="field-label">当前密码</view>
+          <input class="field-input" password value="{{currentPassword}}" bindinput="onCurrentPasswordInput"/>
+        </view>
+        <view class="field">
+          <view class="field-label">新密码</view>
+          <input class="field-input" password value="{{newPassword}}" bindinput="onNewPasswordInput"/>
+          <view class="help-text">{{passwordHint}}</view>
+        </view>
+        <view class="field">
+          <view class="field-label">确认新密码</view>
+          <input class="field-input" password value="{{confirmPassword}}" bindinput="onConfirmPasswordInput"/>
+          <view class="error" wx:if="{{confirmPassword && confirmPassword !== newPassword}}">两次输入的密码不一致</view>
+        </view>
+        <button class="btn-primary" disabled="{{loading}}" loading="{{loading}}" bindtap="onChangePassword">保存密码</button>
+      </block>
+    <block wx:if="{{view === 'bind'}}">
+      <view class="help-text" wx:if="{{!phoneMasked}}">档案中没有预留手机号，请联系管理员补充后再操作。</view>
+      <block wx:else>
+        <view class="notice">验证手机号后将绑定当前微信。</view>
+        <view wx:if="{{bindStep !== 'ready'}}" class="field">
+          <view class="field-label">档案手机号 {{phoneMasked}}</view>
+          <input class="field-input" type="number" placeholder="请输入完整手机号" disabled="{{bindLoading || bindStep !== 'idle'}}" value="{{bindPhone}}" bindinput="onBindPhoneInput"/>
+        </view>
+        <view wx:if="{{bindStep === 'verify'}}" class="field">
+          <view class="field-label">验证码</view>
+          <input class="field-input" type="number" maxlength="6" placeholder="6 位验证码" value="{{bindCode}}" disabled="{{bindLoading}}" bindinput="onBindCodeInput"/>
+          <button class="text-link" disabled="{{wait || bindLoading}}" bindtap="onSendBindSms">{{wait ? wait + ' 秒后可重新发送' : '重新发送'}}</button>
+        </view>
+        <button wx:if="{{bindStep === 'idle'}}" class="btn-primary" disabled="{{wait || bindLoading}}" loading="{{bindLoading}}" bindtap="onSendBindSms">{{wait ? wait + ' 秒后可重新发送' : '发送验证码'}}</button>
+        <button wx:elif="{{bindStep === 'verify'}}" class="btn-primary" disabled="{{bindLoading}}" loading="{{bindLoading}}" bindtap="onVerifyBindSms">验证手机号</button>
+        <button wx:else class="btn-primary" disabled="{{bindLoading}}" loading="{{bindLoading}}" bindtap="onBindMiniProgram">完成绑定</button>
+      </block>
+    </block>
+    <block wx:if="{{view === 'unbind'}}">
+      <view class="help-text" wx:if="{{!phoneMasked}}">档案中没有预留手机号，请联系管理员补充后再操作。</view>
+      <block wx:else>
+        <view class="notice">解绑后所有设备都会退出。换绑时请用新微信重新登录。</view>
+        <view wx:if="{{unbindStep !== 'ready'}}" class="field">
+          <view class="field-label">档案手机号 {{phoneMasked}}</view>
+          <input class="field-input" type="number" placeholder="请输入完整手机号" disabled="{{bindLoading || unbindStep !== 'idle'}}" value="{{unbindPhone}}" bindinput="onUnbindPhoneInput"/>
+        </view>
+        <view wx:if="{{unbindStep === 'verify'}}" class="field">
+          <view class="field-label">验证码</view>
+          <input class="field-input" type="number" maxlength="6" placeholder="6 位验证码" value="{{unbindCode}}" disabled="{{bindLoading}}" bindinput="onUnbindCodeInput"/>
+          <button class="text-link" disabled="{{wait || bindLoading}}" bindtap="onSendUnbindSms">{{wait ? wait + ' 秒后可重新发送' : '重新发送'}}</button>
+        </view>
+        <button wx:if="{{unbindStep === 'idle'}}" class="btn-primary" disabled="{{wait || bindLoading}}" loading="{{bindLoading}}" bindtap="onSendUnbindSms">{{wait ? wait + ' 秒后可重新发送' : '发送验证码'}}</button>
+        <button wx:elif="{{unbindStep === 'verify'}}" class="btn-primary" disabled="{{bindLoading}}" loading="{{bindLoading}}" bindtap="onVerifyUnbindSms">验证手机号</button>
+        <button wx:else class="btn-danger" disabled="{{bindLoading}}" loading="{{bindLoading}}" bindtap="onUnbindMiniProgram">解除微信绑定</button>
+      </block>
+    </block>
+      <block wx:if="{{view === 'about'}}">
+        <view class="card-title">企业内部练习与考试系统</view>
+        <view class="card-meta">可在小程序内练习、模拟、查看已公开的成绩和复盘。正式考试请使用企业内网电脑。</view>
+      </block>
+      <view class="error" wx:if="{{error}}">{{error}}</view>
+      <view class="success" wx:elif="{{success}}">{{success}}</view>
+    </view>
+    <button wx:if="{{forceChange || forceBind || forceUnbind}}" class="btn-ghost" disabled="{{loading || bindLoading}}" bindtap="onLogout">退出登录</button>
+    <button wx:else class="btn-ghost" disabled="{{loading || bindLoading}}" bindtap="onBackMenu">返回我的</button>
+  </block>
 </view>

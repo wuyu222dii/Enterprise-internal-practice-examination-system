@@ -4,11 +4,13 @@ services:
     image: nginx:1.27.4-alpine
     environment:
       EXAM_API_UPSTREAM: ${EXAM_API_UPSTREAM:-host.docker.internal:8089}
-      NGINX_ENVSUBST_FILTER: "^EXAM_API_UPSTREAM$$"
+      EXAM_GATEWAY_KEY: ${EXAM_GATEWAY_KEY:-}
+      NGINX_ENVSUBST_FILTER: "^EXAM_(API_UPSTREAM|GATEWAY_KEY)$$"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
       - "127.0.0.1:${EXAM_GATEWAY_PORT:-8088}:8080"
+      - "127.0.0.1:${EXAM_PUBLIC_GATEWAY_PORT:-8087}:8081"
     volumes:
       - ./scripts/ops/exam-gateway.conf.template:/etc/nginx/templates/default.conf.template:ro
 
@@ -19,7 +21,7 @@ services:
       POSTGRES_USER: exam
       POSTGRES_PASSWORD: exam_dev
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -31,7 +33,7 @@ services:
   redis:
     image: redis:7-alpine
     ports:
-      - "6380:6379"
+      - "127.0.0.1:6380:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -45,8 +47,8 @@ services:
       MINIO_ROOT_USER: minioadmin
       MINIO_ROOT_PASSWORD: minioadmin
     ports:
-      - "19000:9000"
-      - "19001:9001"
+      - "127.0.0.1:19000:9000"
+      - "127.0.0.1:19001:9001"
     volumes:
       - miniodata:/data
 

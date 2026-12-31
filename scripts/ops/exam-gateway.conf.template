@@ -1,11 +1,29 @@
 # A browser preflight must not consume a login slot. Other endpoints bypass both queues.
 map "$request_method:$uri" $exam_login {
     default "";
-    "POST:/api/v1/auth/login" login;
-    "OPTIONS:/api/v1/auth/login" preflight;
+    "POST:/api/v1/auth/login" $server_port;
 }
 # Leave capacity for paper generation and answer saves as users sign in.
 limit_req_zone $exam_login zone=exam_logins:1m rate=30r/s;
+
+# Route by the socket, never by a client-provided host or forwarded header.
+map $server_port $exam_entry {
+    8080 internal;
+    default public;
+}
+map "$exam_entry:$request_method:$uri" $exam_allowed {
+    default 0;
+    ~^internal: 1;
+    ~^public:OPTIONS:/api/v1/ 1;
+    ~^public:GET:/api/v1/auth/session$ 1;
+    ~^public:POST:/api/v1/auth/(login|logout|change-password|password-reset|sms/(send|verify)|mini-program/(bind|unbind|openid))$ 1;
+    ~^public:GET:/api/v1/practice/(banks|banks/[A-Za-z0-9_-]+/taxonomy|sessions/[A-Za-z0-9_-]+(/review)?|wrong-book|records)$ 1;
+    ~^public:POST:/api/v1/practice/sessions(/[A-Za-z0-9_-]+/(answers|finish|abandon))?$ 1;
+    ~^public:GET:/api/v1/mock/(banks|attempts/[A-Za-z0-9_-]+(/(paper|result))?|records)$ 1;
+    ~^public:POST:/api/v1/mock/attempts(/[A-Za-z0-9_-]+/(submit|abandon))?$ 1;
+    ~^public:PUT:/api/v1/mock/attempts/[A-Za-z0-9_-]+/answers/[A-Za-z0-9_-]+$ 1;
+    ~^public:GET:/api/v1/(exams/(tasks|records|exm_[A-Za-z0-9_-]+)|attempts/[A-Za-z0-9_-]+/result)$ 1;
+}
 
 upstream exam_backend {
     server ${EXAM_API_UPSTREAM};
@@ -15,11 +33,13 @@ upstream exam_backend {
 
 server {
     listen 8080 backlog=1024;
+    listen 8081 backlog=1024;
     access_log off;
     keepalive_timeout 65s;
     client_max_body_size 12m;
 
     location /api/v1/ {
+        if ($exam_allowed = 0) { return 403; }
         # Accept the first 500 together and bound new upstream connections.
         limit_req zone=exam_logins burst=600 delay=5;
         limit_req_status 429;
@@ -28,6 +48,8 @@ server {
         proxy_http_version 1.1;
         proxy_set_header Connection "";
         proxy_set_header Host $http_host;
+        proxy_set_header X-Exam-Entry $exam_entry;
+        proxy_set_header X-Exam-Gateway "${EXAM_GATEWAY_KEY}";
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header Forwarded "";
         proxy_set_header X-Forwarded-Host "";
