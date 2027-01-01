@@ -130,6 +130,7 @@ done
 
 echo '项目已就绪。管理后台 http://localhost:5173  考试端 http://localhost:5174'
 if [[ $# -eq 1 ]]; then echo '小程序接口 http://127.0.0.1:8087/api/v1'; fi
+echo '在项目根目录运行 ./scripts/stop-backend.sh 可停止整个项目并保留数据。'
 if [[ -z "$started" ]]; then exit 0; fi
 echo '按 Ctrl+C 停止本次启动的服务，保留数据库及原有服务。'
 while true; do check_jobs; sleep 2; done
