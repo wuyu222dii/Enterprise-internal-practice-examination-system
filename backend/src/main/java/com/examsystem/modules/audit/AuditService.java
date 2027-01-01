@@ -15,7 +15,8 @@ import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
 import com.examsystem.common.JsonHelper;
 import com.examsystem.common.LogSanitizer;
-import com.examsystem.common.PageDto;
+import com.examsystem.common.BusinessException;
+import com.examsystem.common.ErrorCode;
 import com.examsystem.common.RequestContext;
 import com.examsystem.modules.audit.entity.AuditLog;
 import com.examsystem.modules.audit.repository.AuditLogRepository;
@@ -26,6 +27,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.nio.charset.StandardCharsets;
+import java.io.IOException;
+import java.io.Writer;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
@@ -71,7 +74,7 @@ public class AuditService {
         if (!Boolean.TRUE.equals(verifyIntegrity().get("valid"))) {
             throw new IllegalStateException("恢复的审计日志校验未通过");
         }
-        if (auditLogRepository.search("data.restore", "Database", id, PageRequest.of(0, 1)).isEmpty()) {
+        if (auditLogRepository.search("data.restore", "Database", id, Long.MAX_VALUE, PageRequest.of(0, 1)).isEmpty()) {
             log("data.restore", "Database", id, null, Map.of("chainVerified", true), "运维恢复后首次启动");
         }
     }
@@ -110,23 +113,46 @@ public class AuditService {
         jdbc.update("UPDATE audit_chain_state SET last_seq=?, last_hash=? WHERE id=1", nextSeq, log.getContentHash());
     }
 
-    public PageDto<Map<String, Object>> list(int page, int pageSize, String actionType, String targetType, String targetId) {
-        if (page < 1 || pageSize < 1 || pageSize > 500) {
-            throw com.examsystem.common.BusinessException.of(com.examsystem.common.ErrorCode.VALIDATION_ERROR,
-                    "页码必须为正数，每页 1 至 500 条", 422);
+    public record AuditPage(List<Map<String, Object>> items, long total, int page, int pageSize, long snapshot) {}
+    public record Filter(String actionType, String targetType, String targetId, long snapshot) {}
+
+    public Filter filters(String actionType, String targetType, String targetId, Long snapshot) {
+        // Viewing, verifying and exporting append records too. Pin the first query's upper bound.
+        long head = jdbc.queryForObject("SELECT last_seq FROM audit_chain_state WHERE id=1", Long.class);
+        if (snapshot != null && (snapshot < 0 || snapshot > head)) {
+            throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "日志范围已失效，请重新筛选", 422);
         }
-        Page<AuditLog> result = auditLogRepository.search(
-                blankToEmpty(actionType),
-                blankToEmpty(targetType),
-                blankToEmpty(targetId),
-                PageRequest.of(page - 1, pageSize)
-        );
-        List<Map<String, Object>> items = result.getContent().stream().map(this::toDto).toList();
-        return new PageDto<>(items, result.getTotalElements(), page, pageSize);
+        return new Filter(blankToEmpty(actionType), blankToEmpty(targetType), blankToEmpty(targetId),
+                snapshot == null ? head : snapshot);
     }
 
-    public PageDto<Map<String, Object>> list(int page, int pageSize) {
-        return list(page, pageSize, null, null, null);
+    public AuditPage list(int page, int pageSize, Filter filter) {
+        if (page < 1 || pageSize < 1 || pageSize > 500) {
+            throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "页码必须为正数，每页 1 至 500 条", 422);
+        }
+        Page<AuditLog> result = auditLogRepository.search(filter.actionType(), filter.targetType(), filter.targetId(),
+                filter.snapshot(), PageRequest.of(page - 1, pageSize));
+        List<Map<String, Object>> items = result.getContent().stream().map(this::toDto).toList();
+        return new AuditPage(items, result.getTotalElements(), page, pageSize, filter.snapshot());
+    }
+
+    @Transactional(readOnly = true)
+    public long exportAll(Filter filter, Writer writer) throws IOException {
+        long count = 0;
+        try (var rows = auditLogRepository.streamForExport(filter.actionType(), filter.targetType(),
+                filter.targetId(), filter.snapshot())) {
+            writer.write("{\"items\":[");
+            var iterator = rows.iterator();
+            while (iterator.hasNext()) {
+                AuditLog entry = iterator.next();
+                if (count++ > 0) writer.write(',');
+                writer.write(JsonHelper.toJson(toDto(entry)));
+                entityManager.detach(entry);
+            }
+            writer.write("],\"total\":" + count + ",\"snapshot\":" + filter.snapshot() + "}");
+            writer.flush();
+        }
+        return count;
     }
 
     @Transactional
@@ -233,6 +259,10 @@ public class AuditService {
         dto.put("reason", log.getReason());
         dto.put("requestId", log.getRequestId());
         dto.put("chainSeq", log.getChainSeq());
+        if ("OutageEvent".equals(log.getTargetType()) && !SecurityUtils.requirePrincipal().isHasOutageDisposition()) {
+            dto.remove("reason");
+            return dto;
+        }
         if (log.getBeforeJson() != null && !log.getBeforeJson().isBlank()) {
             dto.put("before", JsonHelper.parse(log.getBeforeJson()));
         }

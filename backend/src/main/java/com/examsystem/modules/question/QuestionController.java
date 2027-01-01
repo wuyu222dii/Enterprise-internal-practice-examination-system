@@ -125,7 +125,8 @@ public class QuestionController {
     @PatchMapping("/questions/{id}")
     public ApiResponse<Object> updateQuestion(@PathVariable String id, @RequestBody Map<String, String> body) {
         questionService.updateQuestion(id, body.get("status"), body.get("categoryId"),
-                body.containsKey("knowledgePointId") ? java.util.Objects.toString(body.get("knowledgePointId"), "") : null);
+                body.containsKey("knowledgePointId") ? java.util.Objects.toString(body.get("knowledgePointId"), "") : null,
+                body.get("baseVersionId"));
         return ApiResponse.ok(Collections.emptyMap(), metaFactory.build());
     }
 

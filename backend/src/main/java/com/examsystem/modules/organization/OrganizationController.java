@@ -3,6 +3,7 @@ package com.examsystem.modules.organization;
 import com.examsystem.common.ApiResponse;
 import com.examsystem.common.MetaFactory;
 import com.examsystem.modules.organization.dto.AdminGrantsRequest;
+import com.examsystem.modules.organization.dto.AssistUnbindRequest;
 import com.examsystem.modules.organization.dto.CreateDepartmentRequest;
 import com.examsystem.modules.organization.dto.CreateEmployeeRequest;
 import com.examsystem.modules.organization.dto.CreateEmployeeResponse;
@@ -15,7 +16,9 @@ import com.examsystem.modules.organization.dto.UpdateDepartmentRequest;
 import com.examsystem.modules.organization.dto.UpdateEmployeeRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -36,10 +39,13 @@ import java.util.List;
 public class OrganizationController {
 
     private final OrganizationService organizationService;
+    private final EmployeeImportService employeeImportService;
     private final MetaFactory metaFactory;
 
-    public OrganizationController(OrganizationService organizationService, MetaFactory metaFactory) {
+    public OrganizationController(OrganizationService organizationService, EmployeeImportService employeeImportService,
+                                  MetaFactory metaFactory) {
         this.organizationService = organizationService;
+        this.employeeImportService = employeeImportService;
         this.metaFactory = metaFactory;
     }
 
@@ -110,6 +116,12 @@ public class OrganizationController {
         return ApiResponse.ok(organizationService.resetEmployeePassword(id), metaFactory.build());
     }
 
+    @PostMapping("/employees/{id}/mini-program/unbind")
+    public ApiResponse<Object> assistUnbind(@PathVariable String id, @Valid @RequestBody AssistUnbindRequest request) {
+        organizationService.assistUnbind(id, request);
+        return ApiResponse.ok(Collections.emptyMap(), metaFactory.build());
+    }
+
     @PatchMapping("/employees/{id}/admin-grants")
     public ApiResponse<Object> updateAdminGrants(
             @PathVariable String id,
@@ -119,9 +131,23 @@ public class OrganizationController {
         return ApiResponse.ok(Collections.emptyMap(), metaFactory.build());
     }
 
+    @GetMapping("/employees/import/template")
+    public ResponseEntity<byte[]> downloadEmployeeTemplate() throws IOException {
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=employees-template.xlsx")
+                .contentType(MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+                .body(employeeImportService.downloadTemplate());
+    }
+
+    @PostMapping("/employees/import/preview")
+    public ApiResponse<EmployeeImportService.Preview> previewEmployees(@RequestParam("file") MultipartFile file) {
+        return ApiResponse.ok(employeeImportService.preview(file), metaFactory.build());
+    }
+
     @PostMapping("/employees/import")
-    public ApiResponse<EmployeeImportResponse> importEmployees(@RequestParam("file") MultipartFile file) {
-        return ApiResponse.ok(organizationService.importEmployees(file), metaFactory.build());
+    public ApiResponse<EmployeeImportResponse> importEmployees(
+            @RequestParam("file") MultipartFile file, @RequestParam(defaultValue = "") String previewToken) {
+        return ApiResponse.ok(employeeImportService.importEmployees(file, previewToken), metaFactory.build());
     }
 
     @GetMapping("/employees/credential-batches/{id}/download")

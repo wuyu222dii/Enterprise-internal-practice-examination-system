@@ -8,6 +8,8 @@ public record EmployeeSummaryDto(
         String phoneMasked,
         String status,
         boolean isAdmin,
-        boolean hasOutageDisposition
+        boolean hasOutageDisposition,
+        boolean miniProgramBound,
+        long wechatRevision
 ) {
 }

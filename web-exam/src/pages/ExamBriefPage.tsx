@@ -128,8 +128,8 @@ export default function ExamBriefPage() {
               {exam.attemptStatus === 'voided' && lifecycle !== 'cancelled' && (
                 <p className="form-error">上次作答已作废。{exam.employeeVisibleReason}</p>
               )}
-              {exam.latestAttemptId && !exam.activeAttemptId && (
-                <Link to={`/attempts/${exam.latestAttemptId}/result`}>查看最近一次作答结果 →</Link>
+              {exam.latestAttemptId && (
+                <Link to={`/attempts/${exam.latestAttemptId}/result`}>历次作答与成绩 →</Link>
               )}
             </section>
             <section className="card launch-panel" aria-label="考试操作">

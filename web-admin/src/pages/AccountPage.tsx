@@ -2,7 +2,7 @@ import { usePageLoad } from '../usePageLoad'
 import { confirmAction } from '../confirmAction'
 import { useCallback, useState, type FormEvent } from 'react'
 import { Link, useLocation, useParams } from 'react-router-dom'
-import { apiFetch } from '../api/client'
+import { ApiError, apiFetch } from '../api/client'
 
 interface EmployeeSummary {
   id: string
@@ -13,6 +13,8 @@ interface EmployeeSummary {
   status: string
   isAdmin: boolean
   hasOutageDisposition: boolean
+  miniProgramBound: boolean
+  wechatRevision: number
 }
 
 interface ResetPasswordResponse {
@@ -27,24 +29,27 @@ export default function AccountPage() {
 function AccountDetails({ id }: { id: string }) {
   const { state } = useLocation()
   const [mayGrant, setMayGrant] = useState(false)
+  const [ownAccount, setOwnAccount] = useState(false)
   const [employee, setEmployee] = useState<EmployeeSummary | null>(null)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
   const [isAdmin, setIsAdmin] = useState(false)
   const [hasOutageDisposition, setHasOutageDisposition] = useState(false)
   const [reason, setReason] = useState('')
+  const [unbindReason, setUnbindReason] = useState('')
   const [phone, setPhone] = useState('')
-  const [submitting, setSubmitting] = useState(false)
+  const [action, setAction] = useState<'grants' | 'phone' | 'reset' | 'unbind' | null>(null)
   const [tempPassword, setTempPassword] = useState('')
 
   const read = useCallback(async (signal: AbortSignal) => {
     try {
       const [{ data }, actor] = await Promise.all([
         apiFetch<EmployeeSummary>(`/employees/${id}`, { signal }),
-        apiFetch<{ session: { hasOutageDisposition: boolean } }>('/auth/session', { signal }),
+        apiFetch<{ session: { employeeId: string, hasOutageDisposition: boolean } }>('/auth/session', { signal }),
       ])
       if (signal.aborted) return
       setMayGrant(actor.data.session.hasOutageDisposition)
+      setOwnAccount(actor.data.session.employeeId === id)
       setEmployee(data)
       setIsAdmin(data.isAdmin)
       setHasOutageDisposition(data.hasOutageDisposition)
@@ -57,6 +62,7 @@ function AccountDetails({ id }: { id: string }) {
   }, [id])
 
   const { loading, reload } = usePageLoad(read)
+  const submitting = loading || action !== null
 
   async function handleGrants(e: FormEvent) {
     e.preventDefault()
@@ -71,7 +77,7 @@ function AccountDetails({ id }: { id: string }) {
       '\n管理员权限　' + status(employee.isAdmin) + ' → ' + status(isAdmin) +
       '\n故障处置权限　' + status(employee.hasOutageDisposition) + ' → ' + status(hasOutageDisposition) +
       '\n确认后将变更该账号可用的管理功能并记入审计。', '确认变更权限')) return
-    setSubmitting(true)
+    setAction('grants')
     setError('')
     setSuccess('')
     try {
@@ -87,7 +93,7 @@ function AccountDetails({ id }: { id: string }) {
       setHasOutageDisposition(employee.hasOutageDisposition)
       setError(err instanceof Error ? err.message : '更新失败')
     } finally {
-      setSubmitting(false)
+      setAction(null)
     }
   }
 
@@ -98,7 +104,7 @@ function AccountDetails({ id }: { id: string }) {
       return
     }
     if (!await confirmAction('将 ' + employee?.displayName + ' 的手机号改为尾号 ' + phone.trim().slice(-4) + ' 的号码，后续绑定和找回密码都将使用新号码。', '确认更换手机号')) return
-    setSubmitting(true)
+    setAction('phone')
     setError('')
     setSuccess('')
     try {
@@ -112,13 +118,13 @@ function AccountDetails({ id }: { id: string }) {
     } catch (err) {
       setError(err instanceof Error ? err.message : '保存失败')
     } finally {
-      setSubmitting(false)
+      setAction(null)
     }
   }
 
   async function handleResetPassword() {
     if (!await confirmAction(employee?.displayName + ' 的原密码将失效，新的临时密码只显示一次。', '重置密码')) return
-    setSubmitting(true)
+    setAction('reset')
     setError('')
     setSuccess('')
     setTempPassword('')
@@ -131,7 +137,35 @@ function AccountDetails({ id }: { id: string }) {
     } catch (err) {
       setError(err instanceof Error ? err.message : '重置失败')
     } finally {
-      setSubmitting(false)
+      setAction(null)
+    }
+  }
+
+  async function handleUnbind(event: FormEvent) {
+    event.preventDefault()
+    if (submitting || !employee?.miniProgramBound || !unbindReason.trim()) return
+    if (!await confirmAction(
+      `确认解除 ${employee.displayName}（${employee.employeeNo}）的微信绑定？所有设备将退出，原微信的待发提醒将失效。员工需使用档案手机号重新绑定，历史成绩保留。`,
+      '确认解绑')) return
+    setAction('unbind')
+    setError('')
+    setSuccess('')
+    try {
+      await apiFetch(`/employees/${id}/mini-program/unbind`, {
+        method: 'POST',
+        body: JSON.stringify({ wechatRevision: employee.wechatRevision, reason: unbindReason.trim() }),
+      })
+      setUnbindReason('')
+      setSuccess('微信绑定已解除，员工原有会话已失效。')
+      await reload()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '解绑失败')
+      if (err instanceof ApiError && err.status === 409) {
+        setUnbindReason('')
+        await reload()
+      }
+    } finally {
+      setAction(null)
     }
   }
 
@@ -139,7 +173,7 @@ function AccountDetails({ id }: { id: string }) {
     <div className="page">
       <header className="page-header">
         <h1>账号与权限</h1>
-        <p className="page-desc">管理员授权与密码重置</p>
+        <p className="page-desc">管理账号恢复方式、微信绑定和管理员权限。</p>
         <div className="page-actions"><Link to="/employees" state={state}>← 返回员工列表</Link></div>
       </header>
 
@@ -166,9 +200,11 @@ function AccountDetails({ id }: { id: string }) {
               <dd>{employee.phoneMasked || '未登记'}</dd>
               <dt>状态</dt>
               <dd>{employee.status === 'active' ? '启用' : '停用'}</dd>
+              <dt>小程序微信</dt>
+              <dd>{employee.miniProgramBound ? '已绑定' : '未绑定'}</dd>
             </dl>
             {employee.hasOutageDisposition && !mayGrant ? (
-              <p className="page-desc">需具备异常处置权限，才能修改该管理员的手机号或重置密码。</p>
+              <p className="page-desc">需具备异常处置权限，才能修改该管理员的手机号、重置密码或协助解绑微信。</p>
             ) : <>
               <form className="inline-form" onSubmit={handleSavePhone}>
                 <label>
@@ -184,7 +220,7 @@ function AccountDetails({ id }: { id: string }) {
                   />
                 </label>
                 <button type="submit" className="btn-primary" disabled={submitting || !phone.trim()}>
-                  {submitting ? '保存中…' : '保存手机号'}
+                  {action === 'phone' ? '保存中…' : '保存手机号'}
                 </button>
               </form>
               <p className="page-desc">
@@ -196,8 +232,26 @@ function AccountDetails({ id }: { id: string }) {
                 onClick={handleResetPassword}
                 disabled={submitting}
               >
-                重置密码
+                {action === 'reset' ? '重置中…' : '重置密码'}
               </button>
+              {employee.miniProgramBound && (ownAccount ? (
+                <p className="page-desc">请在小程序中通过短信验证解绑本人微信。</p>
+              ) : (
+                <form onSubmit={handleUnbind}>
+                  <fieldset className="access-fields" disabled={submitting}>
+                    <legend>协助解绑微信</legend>
+                    <p className="page-desc">请先核实员工身份。原因将记入审计，请勿填写密码、验证码或手机号。</p>
+                    <label>
+                      解绑原因
+                      <input value={unbindReason} onChange={event => setUnbindReason(event.target.value)}
+                        placeholder="例如，员工更换微信并已核实身份" required maxLength={200} />
+                    </label>
+                    <button className="btn-danger" type="submit" disabled={!unbindReason.trim()}>
+                      {action === 'unbind' ? '解绑中…' : '解除微信绑定'}
+                    </button>
+                  </fieldset>
+                </form>
+              ))}
             </>}
           </section>
 
@@ -244,7 +298,7 @@ function AccountDetails({ id }: { id: string }) {
                   />
                 </label>
                 <button type="submit" className="btn-primary" disabled={submitting || (isAdmin === employee.isAdmin && hasOutageDisposition === employee.hasOutageDisposition)}>
-                  {submitting ? '保存中…' : '保存授权'}
+                  {action === 'grants' ? '保存中…' : '保存授权'}
                 </button>
               </fieldset>
             </form>

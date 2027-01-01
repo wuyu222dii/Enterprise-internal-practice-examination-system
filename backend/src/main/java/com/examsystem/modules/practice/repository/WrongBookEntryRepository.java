@@ -12,16 +12,38 @@ import java.util.Optional;
 public interface WrongBookEntryRepository extends JpaRepository<WrongBookEntry, String> {
     Optional<WrongBookEntry> findByEmployeeIdAndQuestionId(String employeeId, String questionId);
 
+    interface WrongBookRow {
+        WrongBookEntry getEntry();
+        String getBankId();
+        String getQuestionStatus();
+        String getVersionId();
+        String getStem();
+        String getQuestionType();
+        String getCategoryName();
+        String getKnowledgePointName();
+    }
+
     @Query("""
-            select w from WrongBookEntry w join Question q on q.id = w.questionId
+            select w as entry, b.id as bankId, q.status as questionStatus, v.id as versionId,
+                   v.stem as stem, v.type as questionType, v.categoryNameSnapshot as categoryName,
+                   v.knowledgePointNameSnapshot as knowledgePointName
+            from WrongBookEntry w join Question q on q.id = w.questionId
             join QuestionBank b on b.id = q.questionBankId
+            join QuestionVersion v on v.questionId = q.id
             where w.employeeId = :employee and (:bank is null or b.id = :bank)
-            and (:history = true or (w.status = 'pending' and q.status = 'active'
-                and b.status = 'active' and b.practiceEnabled = true))
+            and ((:history = true and v.id = w.questionVersionId
+                    and (:category is null or v.categoryIdSnapshot = :category)
+                    and (:point is null or v.knowledgePointIdSnapshot = :point))
+                or (:history = false and w.status = 'pending' and b.status = 'active' and b.practiceEnabled = true
+                    and q.status = 'active' and v.status = 'active'
+                    and v.versionNo = (select max(x.versionNo) from QuestionVersion x where x.questionId = q.id)
+                    and (:category is null or q.categoryId = :category)
+                    and (:point is null or q.knowledgePointId = :point)))
             order by w.lastWrongAt desc, w.id
             """)
-    Page<WrongBookEntry> list(@Param("employee") String employee, @Param("bank") String bank,
-                              @Param("history") boolean history, Pageable page);
+    Page<WrongBookRow> list(@Param("employee") String employee, @Param("bank") String bank,
+                            @Param("category") String category, @Param("point") String point,
+                            @Param("history") boolean history, Pageable page);
 
     @Query("""
             select w.questionId from WrongBookEntry w join Question q on q.id = w.questionId

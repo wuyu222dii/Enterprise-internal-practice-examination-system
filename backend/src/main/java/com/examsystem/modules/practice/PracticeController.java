@@ -39,8 +39,9 @@ public class PracticeController {
     }
 
     @GetMapping("/banks/{bankId}/taxonomy")
-    public ApiResponse<List<Map<String, Object>>> taxonomy(@PathVariable String bankId) {
-        return ApiResponse.ok(practiceService.listTaxonomy(bankId), metaFactory.build());
+    public ApiResponse<List<Map<String, Object>>> taxonomy(@PathVariable String bankId,
+            @RequestParam(defaultValue = "false") boolean wrongBook) {
+        return ApiResponse.ok(practiceService.listTaxonomy(bankId, wrongBook), metaFactory.build());
     }
 
     @GetMapping("/sessions/active")
@@ -90,11 +91,14 @@ public class PracticeController {
     @GetMapping("/wrong-book")
     public ApiResponse<PageDto<Map<String, Object>>> listWrongBook(
             @RequestParam(required = false) String questionBankId,
+            @RequestParam(required = false) String categoryId,
+            @RequestParam(required = false) String knowledgePointId,
             @RequestParam(defaultValue = "false") boolean history,
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "20") int pageSize
     ) {
-        return ApiResponse.ok(practiceService.listWrongBook(questionBankId, history, page, pageSize), metaFactory.build());
+        return ApiResponse.ok(practiceService.listWrongBook(questionBankId, categoryId, knowledgePointId,
+                history, page, pageSize), metaFactory.build());
     }
 
     @GetMapping("/records")

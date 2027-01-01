@@ -970,19 +970,18 @@ public class ExamService {
         return dto;
     }
 
-    private void putOfficialResult(
-            Map<String, Object> dto,
-            ExamResult result,
-            Map<String, Object> visibility,
-            BigDecimal passingScore,
-            boolean includeItems
-    ) {
-        if (result == null || !ExamResultVisibility.flag(visibility, "summaryVisible")) {
+    private void putVisibleScore(Map<String, Object> dto, ExamAttempt attempt, ExamScores.Employee history,
+                                 Map<String, Object> visibility, BigDecimal passingScore) {
+        ExamResult result = history.result(attempt);
+        if (!ExamScores.valid(attempt, result) || !ExamResultVisibility.flag(visibility, "summaryVisible")) {
             return;
         }
         if (ExamResultVisibility.flag(visibility, "showScore")) {
             dto.put("totalScore", result.getTotalScore());
             dto.put("maxScore", result.getMaxScore());
+            if (history.officialAttempt() != null) {
+                dto.put("isOfficialAttempt", attempt.getId().equals(history.officialAttempt().getId()));
+            }
         }
         if (passingScore != null && ExamResultVisibility.flag(visibility, "passConclusionVisible")) {
             dto.put("passed", result.getTotalScore().compareTo(passingScore) >= 0);
@@ -990,17 +989,21 @@ public class ExamService {
         if (passingScore != null && ExamResultVisibility.flag(visibility, "passingScoreVisible")) {
             dto.put("passingScore", passingScore);
         }
+    }
+
+    private void putResultDetails(Map<String, Object> dto, ExamResult result,
+                                  Map<String, Object> visibility, boolean includeItems) {
+        if (result == null || !ExamResultVisibility.flag(visibility, "summaryVisible")) return;
         boolean review = includeItems && ExamResultVisibility.flag(visibility, "perItemReviewAllowed");
         if (!review && !ExamResultVisibility.flag(visibility, "showCorrectCount")
                 && !ExamResultVisibility.flag(visibility, "showWrongCount")) return;
-        Map<String, QuestionVersion> reviewVersions = new HashMap<>();
+        Map<String, ExamPaperItem> paperById = new HashMap<>();
+        Map<String, QuestionVersion> versions = Map.of();
         if (review) {
             List<ExamPaperItem> paper = paperItemRepository.findByExamAttemptIdOrderByItemOrderAsc(result.getExamAttemptId());
-            Map<String, QuestionVersion> versions = questionService.requireVersions(
+            versions = questionService.requireVersions(
                     paper.stream().map(ExamPaperItem::getQuestionVersionId).collect(Collectors.toSet()));
-            for (ExamPaperItem item : paper) {
-                reviewVersions.put(item.getId(), versions.get(item.getQuestionVersionId()));
-            }
+            for (ExamPaperItem item : paper) paperById.put(item.getId(), item);
         }
         Object parsed = JsonHelper.parse(result.getDetailJson());
         int correct = 0;
@@ -1017,12 +1020,20 @@ public class ExamService {
                     if (review) {
                         Map<String, Object> copy = new LinkedHashMap<>();
                         copy.put("itemId", map.get("itemId"));
-                        var question = reviewVersions.get(map.get("itemId"));
+                        var paperItem = paperById.get(map.get("itemId"));
+                        var question = paperItem == null ? null : versions.get(paperItem.getQuestionVersionId());
                         if (question != null) {
                             copy.put("stem", question.getStem());
                             copy.put("type", question.getType());
                         }
                         if (ExamResultVisibility.flag(visibility, "showAnswers")) {
+                            if (question != null) {
+                                copy.put("options", JsonHelper.toMapList(question.getOptionsJson()));
+                                copy.put("score", paperItem.getScore());
+                            }
+                            if (ExamResultVisibility.flag(visibility, "showScore") && map.get("score") != null) {
+                                copy.put("earnedScore", map.get("score"));
+                            }
                             copy.put("userAnswer", map.get("userAnswer"));
                             copy.put("standardAnswer", map.get("standardAnswer"));
                             copy.put("isCorrect", map.get("isCorrect"));
@@ -1447,8 +1458,8 @@ public class ExamService {
     }
 
     private boolean canRevealResult(Map<String, Object> dto, Exam exam, ExamScores.Employee history) {
-        return "available".equals(dto.get("resultState")) && (!"ended".equals(dto.get("lifecycle"))
-                || (exam.getStopAttemptAt() != null && "normal".equals(exam.getRunStatus()) && history.activeAttempt() == null));
+        return "available".equals(dto.get("resultState")) && "normal".equals(exam.getRunStatus())
+                && (!"ended".equals(dto.get("lifecycle")) || (exam.getStopAttemptAt() != null && history.activeAttempt() == null));
     }
 
     private int remainingAttempts(ExamScores.Employee history, Map<String, Object> config) {
@@ -1516,14 +1527,7 @@ public class ExamService {
         throw BusinessException.of(ErrorCode.INTERNAL_ERROR, "无法生成唯一考试码", 500);
     }
 
-    private Map<String, Object> attemptSummaryToDto(
-            ExamAttempt attempt,
-            Exam exam,
-            ExamPublishedVersion version,
-            ExamScores.Employee history,
-            Instant now,
-            boolean includeItems
-    ) {
+    private Map<String, Object> attemptFacts(ExamAttempt attempt, String lifecycle) {
         Map<String, Object> dto = new HashMap<>();
         dto.put("attemptId", attempt.getId());
         dto.put("examId", attempt.getExamId());
@@ -1532,8 +1536,24 @@ public class ExamService {
         dto.put("startedAt", attempt.getStartedAt());
         dto.put("submittedAt", attempt.getSubmittedAt());
         dto.put("submitted", attempt.getSubmittedAt() != null);
+        dto.put("voided", attempt.isVoided());
+        if (attempt.isVoided() && !"cancelled".equals(lifecycle)) {
+            dto.put("employeeVisibleReason", attempt.getEmployeeVisibleReason());
+        }
+        return dto;
+    }
+
+    private Map<String, Object> attemptSummaryToDto(
+            ExamAttempt attempt,
+            Exam exam,
+            ExamPublishedVersion version,
+            ExamScores.Employee history,
+            Instant now,
+            boolean includeItems
+    ) {
+        String lifecycle = exam == null ? null : lifecycleSupport.resolveLifecycle(exam, now);
+        Map<String, Object> dto = attemptFacts(attempt, lifecycle);
         if (exam != null) {
-            String lifecycle = lifecycleSupport.resolveLifecycle(exam, now);
             String resultState = lifecycleSupport.resultState(exam, now);
             dto.put("examTitle", exam.getTitle());
             dto.put("examCode", exam.getExamCode());
@@ -1545,20 +1565,27 @@ public class ExamService {
                 dto.put("employeeVisibleReason", exam.getEmployeeVisibleReason());
             }
             Map<String, Object> versionConfig = version != null ? JsonHelper.toMap(version.getConfigJson()) : Map.of();
-            dto.put("voided", attempt.isVoided());
-            if (attempt.isVoided() && !"cancelled".equals(lifecycle)) {
-                dto.put("employeeVisibleReason", attempt.getEmployeeVisibleReason());
-            }
             putEligibility(dto, exam, history, versionConfig);
             ExamResult result = history.result(attempt);
             boolean available = version != null && version.getId().equals(exam.getPublishedVersionId())
-                    && ExamScores.valid(attempt, result) && canRevealResult(dto, exam, history);
-            Map<String, Object> visibility = ExamResultVisibility.flags(
-                    section(versionConfig, "resultPolicy"), available, lifecycle);
+                    && canRevealResult(dto, exam, history);
+            var policy = section(versionConfig, "resultPolicy");
+            var passingScore = ExamScores.passingScore(versionConfig);
+            var examVisibility = ExamResultVisibility.flags(policy, available, lifecycle);
+            var visibility = ExamScores.valid(attempt, result) ? examVisibility
+                    : ExamResultVisibility.flags(policy, false, lifecycle);
             dto.put("visibility", visibility);
-            putOfficialResult(dto, result, visibility, ExamScores.passingScore(versionConfig), includeItems);
-            if (ExamResultVisibility.flag(visibility, "showScore") && history.officialAttempt() != null) {
-                dto.put("isOfficialAttempt", attempt.getId().equals(history.officialAttempt().getId()));
+            putVisibleScore(dto, attempt, history, visibility, passingScore);
+            putResultDetails(dto, result, visibility, includeItems);
+            if (includeItems) {
+                // Only the selected attempt may disclose a paper or create a disclosure audit.
+                dto.put("attempts", history.attempts().stream().map(other -> {
+                    var row = attemptFacts(other, lifecycle);
+                    if (Objects.equals(other.getPublishedVersionId(), exam.getPublishedVersionId())) {
+                        putVisibleScore(row, other, history, examVisibility, passingScore);
+                    }
+                    return row;
+                }).toList());
             }
             if (dto.get("items") instanceof List<?> items && !items.isEmpty() && attempt.getReviewDisclosedAt() == null
                     && attempt.getEmployeeId().equals(SecurityUtils.getCurrentEmployeeId())

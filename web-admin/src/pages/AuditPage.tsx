@@ -25,6 +25,7 @@ interface PagedAuditLogs {
   total: number
   page: number
   pageSize: number
+  snapshot: number
 }
 
 interface IntegrityReport {
@@ -39,8 +40,9 @@ interface IntegrityReport {
 export default function AuditPage() {
   const [zone, setZone] = useState(ENTERPRISE_TIMEZONE)
   const [query, setQuery] = useState(() => new URLSearchParams({ page: '1', pageSize: '50' }))
-  const [logs, setLogs] = useState<AuditLog[]>([])
-  const [total, setTotal] = useState(0)
+  const [result, setResult] = useState<PagedAuditLogs | null>(null)
+  const { items: logs = [], total = 0, page = 1, pageSize = 50 } = result ?? {}
+  const pageCount = Math.ceil(total / pageSize)
   const [error, setError] = useState('')
   const [actionType, setActionType] = useState('')
   const [targetType, setTargetType] = useState('')
@@ -54,8 +56,8 @@ export default function AuditPage() {
       const { data, meta } = await apiFetch<PagedAuditLogs>(`/admin/audit-logs?${query}`, { signal })
       if (signal.aborted) return
       setZone(meta.timezone ?? ENTERPRISE_TIMEZONE)
-      setLogs(data.items)
-      setTotal(data.total)
+      setResult(data)
+      if (query.has('snapshot')) return
       try {
         const integrityRes = await apiFetch<IntegrityReport>('/admin/audit-logs/integrity', { signal })
         if (!signal.aborted) setIntegrity(integrityRes.data)
@@ -64,8 +66,7 @@ export default function AuditPage() {
       }
     } catch (err) {
       if (signal.aborted) return
-      setLogs([])
-      setTotal(0)
+      setResult(null)
       setError(err instanceof Error ? err.message : '加载审计日志失败')
     }
   }, [query])
@@ -87,6 +88,35 @@ export default function AuditPage() {
   function handleFilter(e: FormEvent) {
     e.preventDefault()
     applyFilters(actionType, targetType, targetId)
+  }
+
+  function snapshotQuery() {
+    const params = new URLSearchParams(query)
+    if (result) params.set('snapshot', String(result.snapshot))
+    return params
+  }
+
+  function changePage(next: number) {
+    const params = snapshotQuery()
+    params.set('page', String(next))
+    setError('')
+    setDetailId('')
+    setQuery(params)
+  }
+
+  async function exportLogs() {
+    const params = snapshotQuery()
+    params.delete('page')
+    params.delete('pageSize')
+    setError('')
+    setExporting(true)
+    try {
+      await apiDownload('/admin/audit-logs/export?' + params, 'audit.json')
+    } catch {
+      setError('导出审计日志失败，请重新筛选后再试')
+    } finally {
+      setExporting(false)
+    }
   }
 
   return (
@@ -145,19 +175,22 @@ export default function AuditPage() {
             setActionType(''); setTargetType(''); setTargetId('')
             applyFilters('', '', '')
           }}>清除筛选</button>
-          <button type="button" disabled={exporting || loading || !logs.length}
-            onClick={() => {
-              setExporting(true)
-              void apiDownload('/admin/audit-logs/export?' + query, 'audit.json')
-                .catch(() => setError('导出审计日志失败')).finally(() => setExporting(false))
-            }}>
-            {exporting ? '导出中…' : '导出筛选结果（最新 50 条）'}
+          <button type="button" disabled={exporting || loading || !total} onClick={() => void exportLogs()}>
+            {exporting ? '导出中…' : `导出全部筛选结果（${total} 条）`}
           </button>
         </form>
       </section>
 
       <section className="card">
-        <h2>操作记录 <small>显示最新 {logs.length} 条 · 企业时区 {zone}</small></h2>
+        <h2>操作记录 <small>企业时区 {zone}</small></h2>
+        <p className="page-desc">翻页和导出使用本次查询结果。再次点击「筛选」可查看最新记录。</p>
+        {pageCount > 1 && <nav className="inline-form" aria-label="审计日志分页">
+          <button disabled={loading || exporting || page <= 1} onClick={() => changePage(1)}>首页</button>
+          <button disabled={loading || exporting || page <= 1} onClick={() => changePage(page - 1)}>上一页</button>
+          <span aria-live="polite">第 {page} / {pageCount} 页</span>
+          <button disabled={loading || exporting || page >= pageCount} onClick={() => changePage(page + 1)}>下一页</button>
+          <button disabled={loading || exporting || page >= pageCount} onClick={() => changePage(pageCount)}>末页</button>
+        </nav>}
         {loading ? (
           <p className="stub-note">加载中…</p>
         ) : logs.length === 0 ? (

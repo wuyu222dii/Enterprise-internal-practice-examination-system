@@ -1,4 +1,7 @@
 .score { color: var(--blue); font-size: 23px; font-weight: 700; margin-top: 8px; }
+.retry { margin-bottom: 16px; background: var(--blue); }
+.option { margin: 6px 0; white-space: pre-wrap; }
+.option text { margin-right: 10px; font-weight: 600; color: var(--soft); }
 .stem { font-size: 17px; font-weight: 600; margin: 12px 0; white-space: pre-wrap; }
 .answer { margin: 8px 0; white-space: pre-wrap; }
 .answer text { font-size: 14px; margin-right: 12px; color: var(--soft); }

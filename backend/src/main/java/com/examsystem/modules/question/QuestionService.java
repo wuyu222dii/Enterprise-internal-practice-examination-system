@@ -314,19 +314,17 @@ public class QuestionService {
     }
 
     @Transactional
-    public void updateQuestion(String id, String status, String categoryId, String knowledgePointId) {
+    public void updateQuestion(String id, String status, String categoryId, String knowledgePointId, String baseVersionId) {
         SecurityUtils.requireAdmin();
-        Question question = getQuestionEntity(id);
-        lockBank(question.getQuestionBankId());
+        Question question = lockQuestionBankAndRead(id);
+        QuestionVersion previous = categoryId != null || knowledgePointId != null ? checkVersion(id, baseVersionId) : null;
         if (status != null && !status.equals(question.getStatus())) {
             if (!Set.of("active", "disabled").contains(status)) throw invalid("题目状态只能为启用或停用");
             auditService.log("active".equals(status) ? "question.enable" : "question.disable",
                     "Question", id, Map.of("status", question.getStatus()), Map.of("status", status), null);
             question.setStatus(status);
         }
-        if (moveQuestion(question, categoryId, knowledgePointId)) {
-            QuestionVersion previous = questionVersionRepository.findTopByQuestionIdOrderByVersionNoDesc(id)
-                    .orElseThrow(() -> invalid("题目缺少可移交的版本"));
+        if (previous != null && moveQuestion(question, categoryId, knowledgePointId)) {
             QuestionVersion version = createVersionEntity(question, previous.getVersionNo() + 1,
                     new QuestionVersionInput(previous.getType(), previous.getStem(),
                             JsonHelper.toMapList(previous.getOptionsJson()), JsonHelper.toStringList(previous.getStandardAnswer()),
@@ -356,15 +354,31 @@ public class QuestionService {
     @Transactional
     public Map<String, Object> createVersion(String questionId, QuestionVersionInput input) {
         SecurityUtils.requireAdmin();
-        Question question = getQuestionEntity(questionId);
-        lockBank(question.getQuestionBankId());
+        Question question = lockQuestionBankAndRead(questionId);
+        QuestionVersion previous = checkVersion(questionId, input.baseVersionId());
         moveQuestion(question, input.categoryId(), input.knowledgePointId());
-        int nextVersion = questionVersionRepository.findTopByQuestionIdOrderByVersionNoDesc(questionId)
-                .map(v -> v.getVersionNo() + 1).orElse(1);
-        QuestionVersion version = createVersionEntity(question, nextVersion, input);
+        QuestionVersion version = createVersionEntity(question, previous.getVersionNo() + 1, input);
         questionVersionRepository.save(version);
         auditVersion(version);
         return versionToDto(version);
+    }
+
+    private Question lockQuestionBankAndRead(String id) {
+        // Do not cache the mutable question before a concurrent bank writer commits.
+        lockBank(questionRepository.bankIdFor(id)
+                .orElseThrow(() -> BusinessException.of(ErrorCode.NOT_FOUND, "题目不存在", 404)));
+        return getQuestionEntity(id);
+    }
+
+    private QuestionVersion checkVersion(String id, String baseVersionId) {
+        if (blankToNull(baseVersionId) == null) throw invalid("请提供开始修订时的题目版本");
+        QuestionVersion latest = questionVersionRepository.findTopByQuestionIdOrderByVersionNoDesc(id)
+                .orElseThrow(() -> invalid("题目缺少可修订的版本"));
+        if (!latest.getId().equals(baseVersionId)) {
+            throw BusinessException.of(ErrorCode.QST_VERSION_CONFLICT,
+                    "题目已更新至 v" + latest.getVersionNo() + "，请对照最新版本后重新修订。", 409);
+        }
+        return latest;
     }
 
     public Map<String, Object> getVersion(String versionId) {

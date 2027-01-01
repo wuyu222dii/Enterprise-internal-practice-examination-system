@@ -9,11 +9,11 @@ import com.examsystem.common.storage.FileStore;
 import com.examsystem.modules.audit.AuditService;
 import com.examsystem.modules.auth.SessionService;
 import com.examsystem.modules.organization.dto.AdminGrantsRequest;
+import com.examsystem.modules.organization.dto.AssistUnbindRequest;
 import com.examsystem.modules.organization.dto.CreateDepartmentRequest;
 import com.examsystem.modules.organization.dto.CreateEmployeeRequest;
 import com.examsystem.modules.organization.dto.CreateEmployeeResponse;
 import com.examsystem.modules.organization.dto.DepartmentDto;
-import com.examsystem.modules.organization.dto.EmployeeImportResponse;
 import com.examsystem.modules.organization.dto.EmployeeSummaryDto;
 import com.examsystem.modules.organization.dto.PagedEmployeesDto;
 import com.examsystem.modules.organization.dto.ResetPasswordResponse;
@@ -52,7 +52,6 @@ public class OrganizationService {
     private final FieldCipher fieldCipher;
     private final EmployeeCredentialBatchRepository credentialBatchRepository;
     private final FileStore fileStore;
-    private final EmployeeImportService employeeImportService;
     private final PasswordEncoder passwordEncoder;
     private final SessionService sessionService;
     private final AuditService auditService;
@@ -63,7 +62,6 @@ public class OrganizationService {
             FieldCipher fieldCipher,
             EmployeeCredentialBatchRepository credentialBatchRepository,
             FileStore fileStore,
-            EmployeeImportService employeeImportService,
             PasswordEncoder passwordEncoder,
             SessionService sessionService,
             AuditService auditService
@@ -73,7 +71,6 @@ public class OrganizationService {
         this.fieldCipher = fieldCipher;
         this.credentialBatchRepository = credentialBatchRepository;
         this.fileStore = fileStore;
-        this.employeeImportService = employeeImportService;
         this.passwordEncoder = passwordEncoder;
         this.sessionService = sessionService;
         this.auditService = auditService;
@@ -251,6 +248,8 @@ public class OrganizationService {
         Employee employee = lockedEmployee(id);
         if (request.phone() != null || (request.status() != null && !request.status().equals(employee.getStatus()))) {
             protectRecovery(employee);
+        } else {
+            currentAdmin();
         }
         var before = employeeState(employee);
         boolean disabling = "disabled".equals(request.status()) && "active".equals(employee.getStatus());
@@ -301,6 +300,23 @@ public class OrganizationService {
     private Employee lockedEmployee(String id) {
         return employeeRepository.findLockedById(id)
                 .orElseThrow(() -> BusinessException.of(ErrorCode.NOT_FOUND, "员工不存在", 404));
+    }
+
+    @Transactional
+    public void assistUnbind(String id, AssistUnbindRequest request) {
+        departmentRepository.lockOrganization();
+        Employee employee = lockedEmployee(id);
+        protectRecovery(employee);
+        if (id.equals(SecurityUtils.getCurrentEmployeeId())) {
+            throw BusinessException.of(ErrorCode.SEC_FORBIDDEN, "请在小程序通过短信验证解绑本人微信", 403);
+        }
+        if (employee.getWechatRevision() != request.wechatRevision() || !isBound(employee)) {
+            throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "微信绑定已变化，请刷新后重新核对", 409);
+        }
+        employee.setMiniProgramOpenId(null);
+        sessionService.invalidateAllSessions(id);
+        auditService.log("miniProgram.unbind", "Employee", id, Map.of("miniProgramBound", true),
+                Map.of("miniProgramBound", false, "sessionsRevoked", true), "管理员协助解绑：" + request.reason().strip());
     }
 
     @Transactional
@@ -370,10 +386,6 @@ public class OrganizationService {
                 && employeeRepository.countByAdminTrueAndHasOutageDispositionTrueAndStatus("active") <= 1) {
             throw BusinessException.of(ErrorCode.ORG_LAST_OUTAGE_ADMIN, "请先将异常处置权限转授给其他有效管理员", 422);
         }
-    }
-
-    public EmployeeImportResponse importEmployees(org.springframework.web.multipart.MultipartFile file) {
-        return employeeImportService.importEmployees(file);
     }
 
     @Transactional(rollbackFor = IOException.class, noRollbackFor = BusinessException.class)
@@ -509,8 +521,14 @@ public class OrganizationService {
                 maskPhone(employee.getPhone()),
                 employee.getStatus(),
                 employee.isAdmin(),
-                employee.isHasOutageDisposition()
+                employee.isHasOutageDisposition(),
+                isBound(employee),
+                employee.getWechatRevision()
         );
+    }
+
+    private static boolean isBound(Employee employee) {
+        return employee.getMiniProgramOpenId() != null && !employee.getMiniProgramOpenId().isBlank();
     }
 
     private Department resolveDepartmentByPath(String departmentPath) {

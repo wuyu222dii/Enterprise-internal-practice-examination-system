@@ -6,16 +6,27 @@
   </view>
   <view class="stub" wx:if="{{loading}}">正在核对结果…</view>
   <view class="error" wx:if="{{error}}">{{error}}<button wx:if="{{id}}" bindtap="onShow">重试</button></view>
-  <view wx:for="{{items}}" wx:key="itemId" class="card">
-    <view class="row">
-      <text class="field-label">第 {{item.order}} 题</text>
-      <text wx:if="{{item.isCorrect === true || item.isCorrect === false}}" class="tag {{item.isCorrect ? 'good' : 'warn'}}">{{item.isCorrect ? '正确' : '错误'}}</text>
+  <block wx:if="{{filters.length}}">
+    <view class="segments">
+      <button wx:for="{{filters}}" wx:key="label" disabled="{{!item.count}}" class="{{filter === item.label ? 'active' : ''}}"
+        data-label="{{item.label}}" bindtap="onFilter">{{item.label}} {{item.count}}</button>
     </view>
-    <view wx:if="{{item.categoryName || item.knowledgePointName}}" class="card-meta">{{item.categoryName}} {{item.knowledgePointName}}</view>
-    <view class="stem">{{item.stem}}</view>
-    <view class="answer" wx:if="{{item.userAnswerText}}"><text>你的答案</text>{{item.userAnswerText}}</view>
-    <view class="answer" wx:if="{{item.standardAnswerText}}"><text>参考答案</text>{{item.standardAnswerText}}</view>
-    <view class="explain" wx:if="{{item.explanation}}"><view class="field-label">解析</view>{{item.explanation}}</view>
-  </view>
+    <navigator class="back-link btn-primary retry" open-type="redirect" url="/pages/mock/mock">再来一次</navigator>
+  </block>
+  <block wx:for="{{items}}" wx:key="itemId">
+    <view class="card" wx:if="{{filter === '全部' || filter === item.mark}}">
+      <view class="row">
+        <text class="field-label">第 {{item.order}} 题</text>
+        <text wx:if="{{item.mark}}" class="tag {{item.mark === '正确' ? 'good' : item.mark === '错误' ? 'warn' : ''}}">{{item.mark}}</text>
+      </view>
+      <view wx:if="{{item.points || item.earned}}" class="card-meta">{{item.points}}　{{item.earned}}</view>
+      <view wx:if="{{item.categoryName || item.knowledgePointName}}" class="card-meta">{{item.categoryName}} {{item.knowledgePointName}}</view>
+      <view class="stem">{{item.stem}}</view>
+      <view wx:for="{{item.options}}" wx:key="key" wx:for-item="option" class="option"><text>{{option.key}}</text>{{option.text}}</view>
+      <view class="answer" wx:if="{{item.userAnswerText}}"><text>你的答案</text>{{item.userAnswerText}}</view>
+      <view class="answer" wx:if="{{item.standardAnswerText}}"><text>参考答案</text>{{item.standardAnswerText}}</view>
+      <view class="explain" wx:if="{{item.explanation}}"><view class="field-label">解析</view>{{item.explanation}}</view>
+    </view>
+  </block>
   <button bindtap="onBack">返回</button>
 </view>

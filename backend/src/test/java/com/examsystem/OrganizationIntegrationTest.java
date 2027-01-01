@@ -1,5 +1,6 @@
 package com.examsystem;
 
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -7,10 +8,16 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.util.List;
+
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -32,6 +39,43 @@ class OrganizationIntegrationTest {
     @BeforeEach
     void setup() throws Exception {
         adminToken = TestAuthHelper.loginAdmin(mockMvc, objectMapper);
+    }
+
+    @Test
+    void importPreviewChecksRowsAndRejectsStaleConfirmation() throws Exception {
+        String auth = "Bearer " + adminToken;
+        var template = mockMvc.perform(get("/employees/import/template").header("Authorization", auth))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();
+        var bytes = new ByteArrayOutputStream();
+        try (var workbook = new XSSFWorkbook(new ByteArrayInputStream(template))) {
+            for (int i = 1; i <= 2; i++) {
+                var row = workbook.getSheetAt(0).createRow(i);
+                var values = List.of("000371", "导入员工", "/总公司", "13911110000");
+                for (int col = 0; col < values.size(); col++) row.createCell(col).setCellValue(values.get(col));
+                row.createCell(values.size()).setBlank();
+            }
+            workbook.write(bytes);
+        }
+        var file = new MockMultipartFile("file", "employees.xlsx", null, bytes.toByteArray());
+        var tokens = new String[2];
+        for (int i = 0; i < tokens.length; i++) {
+            var preview = mockMvc.perform(multipart("/employees/import/preview").file(file).header("Authorization", auth))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.validCount").value(1))
+                    .andExpect(jsonPath("$.data.skippedRows[0].row").value(3)).andReturn();
+            tokens[i] = objectMapper.readTree(preview.getResponse().getContentAsByteArray()).at("/data/previewToken").asText();
+        }
+        mockMvc.perform(multipart("/employees/import").file(file).header("Authorization", auth))
+                .andExpect(status().isConflict());
+        var result = mockMvc.perform(multipart("/employees/import").file(file).header("Authorization", auth)
+                        .param("previewToken", tokens[0]))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.importedCount").value(1)).andReturn();
+        String batch = objectMapper.readTree(result.getResponse().getContentAsByteArray()).at("/data/batchId").asText();
+        mockMvc.perform(multipart("/employees/import").file(file).header("Authorization", auth)
+                        .param("previewToken", tokens[0]))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.batchId").value(batch));
+        mockMvc.perform(multipart("/employees/import").file(file).header("Authorization", auth)
+                        .param("previewToken", tokens[1]))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.error.code").value("IMP_PREVIEW_STALE"));
     }
 
     @Test

@@ -3,7 +3,7 @@ import Dialog from '../Dialog'
 import { confirmAction } from '../confirmAction'
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { apiFetch } from '../api/client'
+import { ApiError, apiFetch } from '../api/client'
 import { formatEnterpriseTime } from '../formatTime'
 
 interface QuestionDto {
@@ -115,7 +115,9 @@ export default function QuestionsPage() {
   const [submitting, setSubmitting] = useState(false)
   const [newCategoryName, setNewCategoryName] = useState('')
   const [newKpName, setNewKpName] = useState('')
-  const [reviseQuestionId, setReviseQuestionId] = useState('')
+  const [revision, setRevision] = useState<{ id: string; baseVersionId: string } | null>(null)
+  const reviseQuestionId = revision?.id
+  const [conflict, setConflict] = useState('')
   const [historyQuestionId, setHistoryQuestionId] = useState('')
   const [historyVersions, setHistoryVersions] = useState<QuestionVersionDto[]>([])
   const [busyQuestionId, setBusyQuestionId] = useState('')
@@ -294,7 +296,7 @@ export default function QuestionsPage() {
 
   async function handleCreate(e: FormEvent) {
     e.preventDefault()
-    if (!bankId || !categoryId || submitting) return
+    if (!bankId || !categoryId || submitting || conflict || busyQuestionId) return
     if (!stem.trim()) {
       setError('请填写题干')
       return
@@ -326,12 +328,12 @@ export default function QuestionsPage() {
     setSubmitting(true)
     setError('')
     try {
-      if (reviseQuestionId) {
+      if (revision) {
         await apiFetch(`/questions/${reviseQuestionId}/versions`, {
           method: 'POST',
-          body: JSON.stringify({ ...versionPayload(), categoryId, knowledgePointId }),
+          body: JSON.stringify({ ...versionPayload(), categoryId, knowledgePointId, baseVersionId: revision.baseVersionId }),
         })
-        setReviseQuestionId('')
+        setRevision(null)
       } else {
         await apiFetch(`/question-banks/${bankId}/questions`, {
           method: 'POST',
@@ -351,20 +353,29 @@ export default function QuestionsPage() {
       setAnswerKeys(type === 'essay' ? [] : ['A'])
       await reload()
     } catch (err) {
-      setError(err instanceof Error ? err.message : '保存失败')
+      if (revision && err instanceof ApiError && err.status === 409) {
+        setConflict(err.message)
+        await reload()
+        document.getElementById('question-editor')?.focus()
+      } else {
+        setError(err instanceof Error ? err.message : '保存失败')
+      }
     } finally {
       setSubmitting(false)
     }
   }
 
-  async function startRevise(question: QuestionDto) {
-    const versionId = question.currentVersion?.id ?? question.latestVersionId
-    if (!versionId || busyQuestionId || submitting) return
-    if (stem.trim() && !await confirmAction('切换题目会清空尚未发布的题干和选项。', '继续修订')) return
-    setBusyQuestionId(question.id)
+  async function startRevise(id: string) {
+    if (busyQuestionId || submitting) return
+    if ((stem.trim() || conflict) && !await confirmAction('载入最新版本会替换当前未发布的内容，请先保存需要保留的文字。', '载入最新版本')) return
+    setBusyQuestionId(id)
     setError('')
+    let question: QuestionDto
     let current: QuestionVersionDto
     try {
+      question = (await apiFetch<QuestionDto>(`/questions/${encodeURIComponent(id)}`)).data
+      const versionId = question.latestVersionId
+      if (!versionId) throw new Error('题目缺少可修订的版本')
       const { data } = await apiFetch<QuestionVersionDto>(`/question-versions/${encodeURIComponent(versionId)}`)
       current = data
     } catch (err) {
@@ -374,7 +385,8 @@ export default function QuestionsPage() {
       setBusyQuestionId('')
     }
     setEditorOpen(true)
-    setReviseQuestionId(question.id)
+    setRevision({ id, baseVersionId: current.id })
+    setConflict('')
     setCategoryId(question.categoryId)
     setKnowledgePointId(question.knowledgePointId || '')
     setType(current.type)
@@ -576,6 +588,13 @@ export default function QuestionsPage() {
 
       <section className="card" tabIndex={-1} id="question-editor" hidden={!editorOpen}>
         <h2>{reviseQuestionId ? '发布新版本（原版本只读保留）' : '新建题目'}</h2>
+        {conflict && reviseQuestionId && <div className="form-error" role="alert">
+          {conflict} 当前输入已保留，尚未发布。
+          <div className="row-actions">
+            <button type="button" onClick={() => void showHistory(reviseQuestionId)}>对照版本历史</button>
+            <button type="button" disabled={!!busyQuestionId} onClick={() => void startRevise(reviseQuestionId)}>载入最新版本</button>
+          </div>
+        </div>}
         {categories.length === 0 ? (
           <p>暂无分类，请先在上方创建分类。</p>
         ) : (
@@ -731,7 +750,7 @@ export default function QuestionsPage() {
             </label>
 
             <div className="form-actions">
-              <button type="submit" className="btn-primary" disabled={submitting}>
+              <button type="submit" className="btn-primary" disabled={submitting || !!conflict || !!busyQuestionId}>
                 {submitting ? '保存中…' : reviseQuestionId ? '发布新版本' : '创建'}
               </button>
               {reviseQuestionId && (
@@ -739,7 +758,8 @@ export default function QuestionsPage() {
                   type="button"
                   className="btn-text"
                   onClick={() => {
-                    setReviseQuestionId('')
+                    setRevision(null)
+                    setConflict('')
                     setStem('')
                     setReferenceAnswers([''])
                     setExplanation('')
@@ -788,7 +808,7 @@ export default function QuestionsPage() {
                     <td>{DIFFICULTY_LABELS[v?.difficulty ?? ''] ?? v?.difficulty ?? '—'}</td>
                     <td>{q.status === 'active' ? '启用' : '停用'}</td>
                     <td>
-                      <button type="button" className="btn-text" disabled={!!busyQuestionId || submitting || !(v?.id || q.latestVersionId)} onClick={() => void startRevise(q)}>
+                      <button type="button" className="btn-text" disabled={!!busyQuestionId || submitting || !(v?.id || q.latestVersionId)} onClick={() => void startRevise(q.id)}>
                         修订新版本
                       </button>
                       <button type="button" className="btn-text" onClick={() => void openCopy(q)}>
@@ -844,6 +864,12 @@ export default function QuestionsPage() {
                     <td>{item.knowledgePointName ?? '—'}</td>
                     <td>{TYPE_LABELS[item.type] ?? item.type}</td>
                     <td className="stem-cell">{item.stem}
+                      <details><summary>查看修订内容</summary>
+                        {item.options?.map(option => <div key={option.key}>{option.key} · {option.text}</div>)}
+                        {item.type !== 'essay' && <p>答案　{item.standardAnswer?.join('、')}</p>}
+                        <p>解析　{item.explanation || '无'}</p>
+                        <p>难度　{item.difficulty}　分值　{item.defaultScore}</p>
+                      </details>
                       {item.type === 'essay' && !!item.standardAnswer?.length && (
                         <details><summary>参考答案 · 任一即可</summary><ol className="answer-list">
                           {item.standardAnswer.map((answer, i) => <li key={i}>{answer}</li>)}

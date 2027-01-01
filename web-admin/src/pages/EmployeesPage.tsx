@@ -3,8 +3,7 @@ import { confirmAction } from '../confirmAction'
 import { useCallback, useState, type FormEvent } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import Dialog from '../Dialog'
-import { getStoredSession } from '../api/client'
-import { ApiError, apiDownload, apiFetch } from '../api/client'
+import { ApiError, apiDownload, apiFetch, getStoredSession } from '../api/client'
 
 interface EmployeeSummary {
   id: string
@@ -29,12 +28,19 @@ interface CreateEmployeeResponse {
   temporaryPassword: string
 }
 
-interface EmployeeImportResponse {
-  batchId: string
-  importedCount: number
+interface ImportErrors {
   skippedCount: number
-  credentialBatchId: string | null
   skippedRows: { row: number, reason: string }[]
+}
+
+interface ImportPreview extends ImportErrors {
+  validCount: number
+  previewToken: string
+}
+
+interface EmployeeImportResponse extends ImportErrors {
+  importedCount: number
+  credentialBatchId: string | null
 }
 
 const skipReasons: Record<string, string> = {
@@ -43,8 +49,22 @@ const skipReasons: Record<string, string> = {
   ORG_INVALID_DEPARTMENT_PATH: '部门路径不存在或部门已停用',
 }
 
+function SkippedRows({ skippedRows }: ImportErrors) {
+  if (!skippedRows.length) return null
+  return (
+    <details open>
+      <summary>跳过的行及原因</summary>
+      <ul className="revision-list">{skippedRows.map(({ row, reason }) => (
+        <li key={row}>第 {row} 行，{skipReasons[reason] ?? reason}</li>
+      ))}</ul>
+    </details>
+  )
+}
+
 export default function EmployeesPage() {
-  const [panel, setPanel] = useState<'create' | 'import' | null>(null)
+  const [panel, setPanel] = useState<'editor' | 'import' | null>(null)
+  const [editing, setEditing] = useState<EmployeeSummary | null>(null)
+  const [paths, setPaths] = useState<string[]>([])
   const { state } = useLocation()
   const owner = getStoredSession<{ employeeId: string }>()?.employeeId
   const restored = owner && state?.owner === owner ? state?.query : null
@@ -53,6 +73,7 @@ export default function EmployeesPage() {
   const [employees, setEmployees] = useState<EmployeeSummary[]>([])
   const [total, setTotal] = useState(0)
   const [error, setError] = useState('')
+  const [success, setSuccess] = useState('')
   const [employeeNo, setEmployeeNo] = useState('')
   const [displayName, setDisplayName] = useState('')
   const [departmentPath, setDepartmentPath] = useState('/总公司')
@@ -62,7 +83,8 @@ export default function EmployeesPage() {
   const [downloadState, setDownloadState] = useState<'ready' | 'busy' | 'expired' | 'downloaded'>('ready')
 
   const [importFile, setImportFile] = useState<File | null>(null)
-  const [importing, setImporting] = useState(false)
+  const [importing, setImporting] = useState<'template' | 'preview' | 'confirm' | null>(null)
+  const [preview, setPreview] = useState<ImportPreview | null>(null)
   const [importResult, setImportResult] = useState<EmployeeImportResponse | null>(null)
   const [disablingId, setDisablingId] = useState('')
 
@@ -83,61 +105,119 @@ export default function EmployeesPage() {
 
   const { loading, reload } = usePageLoad(read)
 
-  const busy = loading || submitting || importing || !!disablingId
+  const busy = loading || submitting || !!importing || !!disablingId
+  const changedName = displayName.trim() !== editing?.displayName
+  const moved = departmentPath !== editing?.departmentPath
+  const canSave = (changedName || moved) && !!displayName.trim() && paths.includes(departmentPath)
+
   function search(page: number, value = query.keyword) {
     setError('')
+    setSuccess('')
     setQuery({ page, keyword: value })
   }
 
-  async function handleCreate(e: FormEvent) {
-    e.preventDefault()
+  async function openEditor(emp: EmployeeSummary | null) {
     setSubmitting(true)
     setError('')
-    setCreatedPassword('')
+    setSuccess('')
     try {
-      const { data } = await apiFetch<CreateEmployeeResponse>('/employees', {
-        method: 'POST',
-        body: JSON.stringify({
-          employeeNo,
-          displayName,
-          departmentPath,
-          phone: phone.trim(),
-        }),
-      })
-      setPanel(null)
-      setCreatedPassword(data.temporaryPassword)
-      setEmployeeNo('')
-      setDisplayName('')
+      const { data } = await apiFetch<{ path: string, status: string }[]>('/departments?format=flat')
+      const active = data.filter(dept => dept.status === 'active').map(dept => dept.path)
+      setPaths(active)
+      setEditing(emp)
+      setEmployeeNo(emp?.employeeNo ?? '')
+      setDisplayName(emp?.displayName ?? '')
+      setDepartmentPath(emp?.departmentPath ?? active[0] ?? '')
       setPhone('')
-      await reload()
+      setPanel('editor')
     } catch (err) {
-      setError(err instanceof Error ? err.message : '创建失败')
+      setError(err instanceof Error ? err.message : '读取部门失败，请重试')
     } finally {
       setSubmitting(false)
     }
   }
 
+  async function handleSave(e: FormEvent) {
+    e.preventDefault()
+    if (busy || !canSave) return
+    if (editing && moved && !await confirmAction(
+      `确认将 ${editing.displayName}（${employeeNo}）从 ${editing.departmentPath} 调至 ${departmentPath}？已发布考试的名单和成绩保留原部门。`,
+      '确认调整部门')) return
+    setSubmitting(true)
+    setError('')
+    try {
+      if (editing) {
+        await apiFetch(`/employees/${editing.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            displayName: changedName ? displayName.trim() : undefined,
+            departmentPath: moved ? departmentPath : undefined,
+          }),
+        })
+        setSuccess(`已更新 ${employeeNo} 的员工档案`)
+      } else {
+        const { data } = await apiFetch<CreateEmployeeResponse>('/employees', {
+          method: 'POST',
+          body: JSON.stringify({ employeeNo, displayName, departmentPath, phone: phone.trim() }),
+        })
+        setCreatedPassword(data.temporaryPassword)
+      }
+      setPanel(null)
+      setPhone('')
+      await reload()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '保存失败')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  async function downloadTemplate() {
+    setImporting('template')
+    setError('')
+    try {
+      await apiDownload('/employees/import/template', '员工导入模板.xlsx')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '模板下载失败')
+    } finally {
+      setImporting(null)
+    }
+  }
+
+  function closeImport() {
+    setPanel(null)
+    setImportFile(null)
+    setPreview(null)
+    setError('')
+  }
+
   async function handleImport(e: FormEvent) {
     e.preventDefault()
-    if (!importFile) return
+    if (!importFile || importing || preview?.validCount === 0) return
     const replacing = importResult?.credentialBatchId && downloadState === 'ready'
     const warning = replacing ? '上次凭据尚未下载，继续会替换本页的下载入口。' : ''
-    if (!await confirmAction(warning + '确认导入有效员工？重复、缺失信息或部门无效的行将跳过。', '确认导入')) return
-    setImporting(true)
+    if (preview && !await confirmAction(warning + `将创建 ${preview.validCount} 个员工账号，跳过 ${preview.skippedCount} 行。现有员工不会被覆盖。`, '确认导入')) return
+    setImporting(preview ? 'confirm' : 'preview')
     setError('')
     try {
       const formData = new FormData()
       formData.append('file', importFile)
+      if (!preview) {
+        const { data } = await apiFetch<ImportPreview>('/employees/import/preview', { method: 'POST', body: formData })
+        setPreview(data)
+        return
+      }
+      formData.append('previewToken', preview.previewToken)
       const { data } = await apiFetch<EmployeeImportResponse>('/employees/import', { method: 'POST', body: formData })
-      setPanel(null)
+      closeImport()
       setImportResult(data)
       setDownloadState('ready')
-      setImportFile(null)
       await reload()
     } catch (err) {
+      if (err instanceof ApiError && err.status === 409) setPreview(null)
       setError(err instanceof Error ? err.message : '导入失败')
     } finally {
-      setImporting(false)
+      setImporting(null)
     }
   }
 
@@ -184,12 +264,13 @@ export default function EmployeesPage() {
         <h1>员工管理</h1>
         <p className="page-desc">管理企业成员、账号状态和管理员权限。</p>
         <div className="page-actions">
-          <button disabled={busy || downloadState === 'busy'} onClick={() => { setImportFile(null); setError(''); setPanel('import') }}>批量导入</button>
-          <button className="btn-primary" disabled={busy} onClick={() => { setError(''); setPanel('create') }}>新建员工</button>
+          <button disabled={busy || downloadState === 'busy'} onClick={() => { setSuccess(''); setError(''); setPanel('import') }}>批量导入</button>
+          <button className="btn-primary" disabled={busy} onClick={() => openEditor(null)}>新建员工</button>
         </div>
       </header>
 
-      {error && <p className="form-error" role="alert">{error}</p>}
+      {error && !panel && <p className="form-error" role="alert">{error}</p>}
+      {success && <p className="form-success" role="status">{success}</p>}
       {createdPassword && (
         <p className="form-success" role="status">
           员工已创建。临时密码仅显示一次，请通过安全渠道交付员工。<strong>{createdPassword}</strong>
@@ -198,21 +279,15 @@ export default function EmployeesPage() {
       )}
       {importResult && (
         <section className="card">
-          <h2>已建档 {importResult.importedCount} 人，跳过 {importResult.skippedCount} 人</h2>
-          {importResult.skippedRows.length > 0 && (
-            <details><summary>查看跳过的行及原因</summary>
-              <ul>{importResult.skippedRows.map(({ row, reason }) => (
-                <li key={row}>第 {row} 行，{skipReasons[reason] ?? reason}</li>
-              ))}</ul>
-            </details>
-          )}
+          <h2>已建档 {importResult.importedCount} 人，跳过 {importResult.skippedCount} 行</h2>
+          <SkippedRows {...importResult} />
           {importResult.credentialBatchId && (downloadState === 'downloaded'
             ? <p role="status">已下载一次性凭据，请妥善保管。无法再次下载。</p>
             : downloadState === 'expired'
             ? <p>凭据包已失效。遗失或过期后请逐人重置密码。</p>
             : <>
               <p>仅本次导入人可在生成后 24 小时内下载一次。离开本页前请妥善保存。</p>
-              <button className="btn-primary" type="button" disabled={importing || downloadState === 'busy'}
+              <button className="btn-primary" type="button" disabled={!!importing || downloadState === 'busy'}
                 onClick={() => downloadCredentials(importResult.credentialBatchId!)}>
                 {downloadState === 'busy' ? '下载中…' : '下载一次性凭据'}
               </button>
@@ -221,36 +296,49 @@ export default function EmployeesPage() {
         </section>
       )}
 
-      {panel === 'import' && <Dialog label="批量导入" onDismiss={() => setPanel(null)} busy={busy} error={error}>
+      {panel === 'import' && <Dialog label="批量导入" onDismiss={closeImport} busy={busy} error={error}>
         <h2>批量导入</h2>
-        <p className="page-desc">.xlsx 首行依次填写 employeeNo、displayName、departmentPath、phone。四列均必填，部门使用从根节点开始的完整路径。</p>
+        <p className="page-desc">按模板填写工号、姓名、完整部门路径和 11 位手机号。保留原表头，上传 .xlsx 文件。</p>
         <form className="stack-form" onSubmit={handleImport}>
+          <button type="button" disabled={busy} onClick={downloadTemplate}>
+            {importing === 'template' ? '下载中…' : '下载员工导入模板'}
+          </button>
           <label>
             Excel 文件
             <input
               type="file"
               accept=".xlsx"
-              onChange={(e) => setImportFile(e.target.files?.[0] ?? null)}
+              disabled={busy}
+              onChange={(e) => { setImportFile(e.target.files?.[0] ?? null); setPreview(null); setError('') }}
               required
             />
           </label>
+          {preview && (
+            <div role="status">
+              <strong>可建档 {preview.validCount} 人，跳过 {preview.skippedCount} 行</strong>
+              <p className="page-desc">{preview.validCount ? '请核对后确认导入，当前尚未创建账号。' : '没有可建档的员工，请检查文件后重新上传。'}</p>
+              <SkippedRows {...preview} />
+            </div>
+          )}
           <div className="modal-actions">
-          <button type="button" disabled={busy} onClick={() => setPanel(null)}>取消</button>
-          <button type="submit" className="btn-primary" disabled={importing || !importFile || downloadState === 'busy'}>
-            {importing ? '导入中…' : '上传导入'}
-          </button>
+            <button type="button" disabled={busy} onClick={closeImport}>取消</button>
+            <button type="submit" className="btn-primary" disabled={busy || !importFile || preview?.validCount === 0 || downloadState === 'busy'}>
+              {importing === 'preview' ? '校验中…' : importing === 'confirm' ? '导入中…' : preview ? '确认导入' : '校验并预览'}
+            </button>
           </div>
         </form>
       </Dialog>}
 
-      {panel === 'create' && <Dialog label="新建员工" onDismiss={() => setPanel(null)} busy={busy} error={error}>
-        <h2>新建员工</h2>
-        <form className="stack-form" onSubmit={handleCreate}>
+      {panel === 'editor' && <Dialog label={editing ? '编辑员工' : '新建员工'} onDismiss={() => { setPanel(null); setError('') }} busy={busy} error={error}>
+        <h2>{editing ? '编辑员工' : '新建员工'}</h2>
+        <form className="stack-form" onSubmit={handleSave}>
           <label>
             员工号
             <input
               type="text"
               value={employeeNo}
+              readOnly={!!editing}
+              maxLength={50}
               onChange={(e) => setEmployeeNo(e.target.value)}
               required
             />
@@ -260,20 +348,19 @@ export default function EmployeesPage() {
             <input
               type="text"
               value={displayName}
+              maxLength={100}
               onChange={(e) => setDisplayName(e.target.value)}
               required
             />
           </label>
           <label>
             部门路径
-            <input
-              type="text"
-              value={departmentPath}
-              onChange={(e) => setDepartmentPath(e.target.value)}
-              required
-            />
+            <select value={departmentPath} onChange={(e) => setDepartmentPath(e.target.value)} required>
+              {!paths.includes(departmentPath) && <option value="" disabled>请选择已启用的部门</option>}
+              {paths.map(path => <option key={path} value={path}>{path}</option>)}
+            </select>
           </label>
-          <label>
+          {editing ? <p className="field-hint">员工号不可更改。请在账号设置中修改档案手机号。</p> : <label>
             手机
             <input
               type="tel"
@@ -284,12 +371,12 @@ export default function EmployeesPage() {
               value={phone}
               onChange={(e) => setPhone(e.target.value)}
             />
-          </label>
+          </label>}
           <div className="modal-actions">
-          <button type="button" disabled={busy} onClick={() => setPanel(null)}>取消</button>
-          <button type="submit" className="btn-primary" disabled={submitting}>
-            {submitting ? '创建中…' : '创建'}
-          </button>
+            <button type="button" disabled={busy} onClick={() => { setPanel(null); setError('') }}>取消</button>
+            <button type="submit" className="btn-primary" disabled={busy || !canSave}>
+              {submitting ? '保存中…' : editing ? '保存修改' : '创建'}
+            </button>
           </div>
         </form>
       </Dialog>}
@@ -333,6 +420,8 @@ export default function EmployeesPage() {
                   <td><span className={emp.status === 'active' ? 'badge ok' : 'badge'}>{emp.status === 'active' ? '启用' : '停用'}</span></td>
                   <td>{emp.isAdmin ? (emp.hasOutageDisposition ? '管理员 · 可处置故障' : '管理员') : '员工'}</td>
                   <td>
+                    <button type="button" className="btn-text" disabled={busy} onClick={() => openEditor(emp)}>编辑</button>
+                    {' · '}
                     <Link to={`/employees/${emp.id}/account`} state={{ owner, query }}>账号设置</Link>
                     {' · '}
                     <button type="button" className={emp.status === 'active' ? 'btn-text danger' : 'btn-text'} disabled={busy}

@@ -5,10 +5,34 @@ import { FiveDomainStatus } from '../FiveDomainStatus'
 import { formatEnterpriseTime } from '../formatTime'
 import type { ExamTask } from '../examLabels'
 
+const filters = ['全部', '待开始', '进行中', '可重考', '已完成'] as const
+
+function personalStatus(task: ExamTask) {
+  if (task.lifecycle === 'cancelled') return
+  if (task.activeAttemptId) return '进行中'
+  if (task.canStartNewAttempt && task.latestAttemptId) return '可重考'
+  if (task.attemptStatus === 'completed' || task.participationLabel === '已交卷') return '已完成'
+  if (task.lifecycle === 'notStarted' || task.canStartNewAttempt) return '待开始'
+}
+
+function taskOrder(task: ExamTask) {
+  if (task.activeAttemptId) return 0
+  if (task.canStartNewAttempt) return 1
+  if (task.lifecycle === 'notStarted') return 2
+  if (task.lifecycle === 'closing') return 3
+  return task.lifecycle === 'cancelled' ? 5 : 4
+}
+
+function taskTime(task: ExamTask) {
+  const time = task.lifecycle === 'notStarted' ? task.openStartAt : task.stopAttemptAt
+  return time ? Date.parse(time) : 0
+}
+
 export default function TaskListPage() {
   const navigate = useNavigate()
   const [tasks, setTasks] = useState<ExamTask[]>([])
   const [examCodeFilter, setExamCodeFilter] = useState('')
+  const [status, setStatus] = useState<typeof filters[number]>('全部')
   const [locateCode, setLocateCode] = useState('')
   const [locating, setLocating] = useState(false)
   const [loadError, setLoadError] = useState('')
@@ -36,13 +60,16 @@ export default function TaskListPage() {
 
   const filteredTasks = useMemo(() => {
     const query = examCodeFilter.trim().toLowerCase()
-    if (!query) return tasks
     return tasks.filter((task) => {
+      if (status !== '全部' && personalStatus(task) !== status) return false
       const code = String(task.examCode ?? '').toLowerCase()
       const title = String(task.title ?? '').toLowerCase()
       return code.includes(query) || title.includes(query)
+    }).sort((a, b) => {
+      const priority = taskOrder(a)
+      return priority - taskOrder(b) || (priority < 3 ? taskTime(a) - taskTime(b) : taskTime(b) - taskTime(a))
     })
-  }, [tasks, examCodeFilter])
+  }, [tasks, examCodeFilter, status])
 
   async function handleLocate(e: FormEvent) {
     e.preventDefault()
@@ -87,6 +114,12 @@ export default function TaskListPage() {
       </section>
       <div className="task-toolbar">
         <h2>已分配的考试 {!(loading || loadError) && <small>{filteredTasks.length} 场</small>}</h2>
+        <div className="task-filters" role="group" aria-label="任务状态">
+          {filters.map(filter => (
+            <button key={filter} type="button" aria-pressed={status === filter}
+              onClick={() => setStatus(filter)}>{filter}</button>
+          ))}
+        </div>
         <input type="search" aria-label="筛选已分配任务" value={examCodeFilter}
           onChange={(e) => setExamCodeFilter(e.target.value)} placeholder="按名称或考试码筛选" />
       </div>
@@ -105,7 +138,7 @@ export default function TaskListPage() {
         <section className="card empty" role="status">
           {tasks.length === 0 ? '暂无考试任务' : (
             <><p>没有匹配的考试任务</p>
-              <button className="btn-text" onClick={() => setExamCodeFilter('')}>清除筛选</button></>
+              <button className="btn-text" onClick={() => { setExamCodeFilter(''); setStatus('全部') }}>清除筛选</button></>
           )}
         </section>
       ) : (
@@ -113,7 +146,7 @@ export default function TaskListPage() {
           {filteredTasks.map((task) => {
             const { id, title, examCode, lifecycle, activeAttemptId } = task
             const active = activeAttemptId && !task.resultLocked && lifecycle !== 'cancelled'
-            const latest = task.latestAttemptId && !activeAttemptId
+            const retake = personalStatus(task) === '可重考'
             return (
               <li key={id} className="card task-card">
                 <div className="task-heading">
@@ -128,11 +161,13 @@ export default function TaskListPage() {
                   <div>
                     {task.openStartAt && <p>开放时间　{formatEnterpriseTime(task.openStartAt)}</p>}
                     {task.stopAttemptAt && <p>停止新开卷　{formatEnterpriseTime(task.stopAttemptAt)}</p>}
+                    <p>每次 {task.durationMinutes} 分钟　已用 {task.usedAttempts} / {task.maxAttempts} 次</p>
                   </div>
                   <div className="button-row">
-                    {latest && <Link to={`/attempts/${task.latestAttemptId}/result`}>查看最近一次作答结果</Link>}
-                    <Link className={active ? 'btn-primary' : 'btn-secondary'} to={`/exams/${id}`}>
-                      {active ? task.attemptStatus === 'submitting' ? '查看交卷进度' : '继续考试' : '查看详情'}
+                    {task.latestAttemptId && <Link to={`/attempts/${task.latestAttemptId}/result`}>历次作答与成绩</Link>}
+                    <Link className={active || retake ? 'btn-primary' : 'btn-secondary'} to={`/exams/${id}`}>
+                      {active ? task.attemptStatus === 'submitting' ? '查看交卷进度' : '继续考试'
+                        : retake ? '再次考试' : '查看详情'}
                     </Link>
                   </div>
                 </div>

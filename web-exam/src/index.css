@@ -141,6 +141,10 @@ dialog::backdrop, .workbench-overlay { background: rgb(11 32 69 / 42%); }
 .task-toolbar { margin: 28px 0 14px; }
 .task-toolbar small { padding-left: 8px; }
 .task-toolbar input { width: min(100%, 276px); }
+.task-filters { display: flex; flex-wrap: wrap; gap: 4px; }
+.task-filters button { padding: 8px 14px; border-radius: 8px; color: var(--muted); font-weight: 600; }
+.task-filters button:hover { background: #fff; }
+.task-filters button[aria-pressed=true] { color: #fff; background: var(--blue); }
 .task-list, .review-list { display: grid; gap: 16px; }
 .task-heading span { color: var(--blue); background: var(--blue-soft); padding: 4px 10px; border-radius: 6px; font-weight: 600; }
 .task-card, .brief-info, .result-card { display: grid; gap: 18px; }
@@ -180,9 +184,25 @@ dd { font-weight: 600; }
 .result-score, .review-item-header { color: var(--blue); }
 .result-pass, .saved { color: var(--ok); }
 .result-fail { color: var(--risk); }
+.attempt-history { margin-top: 18px; }
+.attempt-history ol { margin-top: 14px; }
+.attempt-history li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 14px 16px;
+  border-top: 1px solid var(--line);
+}
+.attempt-history li[aria-current] { background: #f5f8ff; }
+.attempt-history p { color: var(--muted); font-size: 13px; }
 .review-filter { display: flex; gap: 8px; cursor: pointer; align-items: center; }
 .review-filter input { width: 17px; height: 17px; margin: 0; }
 .review-item h3 { margin: 10px 0 18px; font-size: 16px; white-space: pre-wrap; }
+.review-options { display: grid; gap: 8px; margin-bottom: 16px; }
+.review-options li { display: flex; gap: 12px; white-space: pre-wrap; }
+.review-options strong { color: var(--muted); min-width: 1.5em; }
 .review-answer, .review-explanation { margin-top: 6px; white-space: pre-wrap; }
 .review-item .review-explanation { background: #f5f8ff; border-radius: 8px; padding: 12px; color: var(--ink); }
 

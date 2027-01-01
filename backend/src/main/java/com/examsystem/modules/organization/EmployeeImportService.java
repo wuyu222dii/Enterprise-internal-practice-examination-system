@@ -4,13 +4,14 @@ import com.examsystem.common.BusinessException;
 import com.examsystem.common.ErrorCode;
 import com.examsystem.common.ExcelCellHelper;
 import com.examsystem.common.IdGenerator;
+import com.examsystem.common.IdempotencyService;
+import com.examsystem.common.JsonHelper;
 import com.examsystem.common.PasswordPolicy;
 import com.examsystem.common.protection.FieldCipher;
 import com.examsystem.common.storage.FileStore;
 import com.examsystem.modules.audit.AuditService;
 import com.examsystem.modules.organization.dto.CreateEmployeeRequest;
 import com.examsystem.modules.organization.dto.EmployeeImportResponse;
-import com.examsystem.modules.organization.entity.Department;
 import com.examsystem.modules.organization.entity.Employee;
 import com.examsystem.modules.organization.entity.EmployeeCredentialBatch;
 import com.examsystem.modules.organization.repository.DepartmentRepository;
@@ -30,21 +31,29 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 @Service
 public class EmployeeImportService {
 
     private static final String[] HEADERS = {"employeeNo", "displayName", "departmentPath", "phone"};
 
+    private final IdempotencyService idempotency;
     private final EmployeeRepository employeeRepository;
     private final FieldCipher fieldCipher;
     private final DepartmentRepository departmentRepository;
@@ -54,6 +63,7 @@ public class EmployeeImportService {
     private final AuditService auditService;
 
     public EmployeeImportService(
+            IdempotencyService idempotency,
             EmployeeRepository employeeRepository,
             FieldCipher fieldCipher,
             DepartmentRepository departmentRepository,
@@ -62,6 +72,7 @@ public class EmployeeImportService {
             PasswordEncoder passwordEncoder,
             AuditService auditService
     ) {
+        this.idempotency = idempotency;
         this.employeeRepository = employeeRepository;
         this.fieldCipher = fieldCipher;
         this.departmentRepository = departmentRepository;
@@ -71,19 +82,95 @@ public class EmployeeImportService {
         this.auditService = auditService;
     }
 
-    @Transactional
-    public EmployeeImportResponse importEmployees(MultipartFile file) {
-        if (file.getOriginalFilename() == null || !file.getOriginalFilename().endsWith(".xlsx")) {
-            throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "仅支持 .xlsx 文件", 422);
+    public byte[] downloadTemplate() throws IOException {
+        try (var workbook = new XSSFWorkbook(); var out = new ByteArrayOutputStream()) {
+            Sheet sheet = workbook.createSheet("员工");
+            sheet.createFreezePane(0, 1);
+            Row header = sheet.createRow(0);
+            var text = workbook.createCellStyle();
+            text.setDataFormat(workbook.createDataFormat().getFormat("@"));
+            for (int i = 0; i < HEADERS.length; i++) {
+                header.createCell(i).setCellValue(HEADERS[i]);
+                sheet.setColumnWidth(i, (i == 2 ? 40 : 20) * 256);
+                sheet.setDefaultColumnStyle(i, text);
+            }
+            workbook.write(out);
+            return out.toByteArray();
         }
+    }
 
+    public record Preview(int validCount, int skippedCount, List<Map<String, Object>> skippedRows, String previewToken) {}
+    private record PendingEmployee(String employeeNo, String displayName, String departmentId, String phone) {}
+    private record CheckedImport(List<PendingEmployee> rows, List<Map<String, Object>> skipped) {
+        String fingerprint() {
+            return digest(JsonHelper.toJson(this).getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    @Transactional
+    public Preview preview(MultipartFile file) {
+        byte[] bytes = readFile(file);
+        CheckedImport checked = validate(bytes);
+        String token = UUID.randomUUID().toString();
+        // Retain only the decision fingerprint, never the uploaded workbook or its employee data.
+        if (!checked.rows.isEmpty()) {
+            idempotency.store(token, "employee-preview:" + scope(bytes), checked.fingerprint());
+        }
+        return new Preview(checked.rows.size(), checked.skipped.size(), checked.skipped, token);
+    }
+
+    @Transactional
+    public EmployeeImportResponse importEmployees(MultipartFile file, String previewToken) {
+        if (previewToken.isBlank() || previewToken.length() > 64) {
+            throw BusinessException.of(ErrorCode.IMP_TASK_NOT_CONFIRMED, "请先上传员工表并预览", 409);
+        }
+        byte[] bytes = readFile(file);
+        String scope = scope(bytes);
         departmentRepository.lockOrganization();
-        Map<String, Department> departmentsByPath = departmentRepository.activeByPath();
-        String importId = IdGenerator.newId("eib");
+        employeeRepository.findById(SecurityUtils.getCurrentEmployeeId())
+                .filter(actor -> actor.isAdmin() && "active".equals(actor.getStatus()))
+                .orElseThrow(() -> BusinessException.of(ErrorCode.SEC_FORBIDDEN, "需要有效管理员权限", 403));
+        return idempotency.execute(previewToken, "employee-import:" + scope, EmployeeImportResponse.class, () -> {
+            String expected = idempotency.find(previewToken, "employee-preview:" + scope, String.class)
+                    .orElseThrow(EmployeeImportService::stalePreview);
+            CheckedImport checked = validate(bytes);
+            if (!expected.equals(checked.fingerprint())) throw stalePreview();
+            return createEmployees(checked);
+        });
+    }
 
+    private static BusinessException stalePreview() {
+        return BusinessException.of(ErrorCode.IMP_PREVIEW_STALE, "文件或人员、部门信息已变化，请重新预览", 409);
+    }
+
+    private static String scope(byte[] bytes) {
+        return SecurityUtils.getCurrentEmployeeId() + ":" + digest(bytes);
+    }
+
+    private static String digest(byte[] bytes) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException(ex);
+        }
+    }
+
+    private static byte[] readFile(MultipartFile file) {
+        if (file.isEmpty() || file.getOriginalFilename() == null
+                || !file.getOriginalFilename().toLowerCase(java.util.Locale.ROOT).endsWith(".xlsx")) {
+            throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "请上传非空 .xlsx 文件", 422);
+        }
+        try {
+            return file.getBytes();
+        } catch (IOException ex) {
+            throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "文件读取失败", 422);
+        }
+    }
+
+    private CheckedImport validate(byte[] bytes) {
+        var departmentsByPath = departmentRepository.activeByPath();
         List<Map<String, Object>> skippedRows = new ArrayList<>();
-        List<CredentialRow> created = new ArrayList<>();
-        List<Employee> newEmployees = new ArrayList<>();
+        List<PendingEmployee> rows = new ArrayList<>();
         Set<String> seenEmployeeNos = new HashSet<>();
         Set<String> seenPhoneIndexes = new HashSet<>();
         for (Object[] identifiers : employeeRepository.findAllIdentifiers()) {
@@ -94,7 +181,7 @@ public class EmployeeImportService {
             }
         }
 
-        try (var input = file.getInputStream(); XSSFWorkbook workbook = new XSSFWorkbook(input)) {
+        try (var workbook = new XSSFWorkbook(new ByteArrayInputStream(bytes))) {
             if (workbook.getNumberOfSheets() != 1 || workbook.isMacroEnabled()
                     || !workbook.getExternalLinksTable().isEmpty()) {
                 throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "仅支持单表且无宏或外链的员工模板", 422);
@@ -105,12 +192,13 @@ public class EmployeeImportService {
                 throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "表头不正确", 422);
             }
 
-            for (int i = 1; i <= sheet.getLastRowNum(); i++) {
-                Row row = sheet.getRow(i);
-                if (row == null || isEmptyRow(row)) {
-                    continue;
+            for (Row row : sheet) {
+                if (row.getRowNum() == 0) continue;
+                if (hasExtraValues(row)) {
+                    throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "员工模板只允许填写四列", 422);
                 }
-                int rowNum = i + 1;
+                if (isEmptyRow(row)) continue;
+                int rowNum = row.getRowNum() + 1;
                 String employeeNo = cellValue(row, 0);
                 String displayName = cellValue(row, 1);
                 String departmentPath = cellValue(row, 2);
@@ -142,30 +230,38 @@ public class EmployeeImportService {
                     continue;
                 }
 
-                String tempPassword = generateTemporaryPassword();
-                Department department = departmentsByPath.get(departmentPath);
-                Employee employee = new Employee();
-                employee.setId(IdGenerator.newId("emp"));
-                employee.setEmployeeNo(employeeNo);
-                employee.setDisplayName(displayName);
-                employee.setDepartmentId(department.getId());
-                employee.setPhone(phone);
-                employee.setPasswordHash(passwordEncoder.encode(tempPassword));
-                employee.setStatus("active");
-                employee.setAdmin(false);
-                employee.setHasOutageDisposition(false);
-                employee.setMustChangePassword(true);
-                employee.setFailedLoginCount(0);
-                newEmployees.add(employee);
-
+                rows.add(new PendingEmployee(employeeNo, displayName, departmentsByPath.get(departmentPath).getId(), phone));
                 seenEmployeeNos.add(employeeNo);
                 seenPhoneIndexes.add(phoneIndex);
-                created.add(new CredentialRow(employeeNo, displayName, tempPassword));
             }
         } catch (IOException | org.apache.poi.UnsupportedFileFormatException | org.apache.poi.ooxml.POIXMLException e) {
             throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "文件解析失败", 422);
         }
+        return new CheckedImport(rows, skippedRows);
+    }
 
+    private EmployeeImportResponse createEmployees(CheckedImport checked) {
+        String importId = IdGenerator.newId("eib");
+        List<Map<String, Object>> skippedRows = checked.skipped;
+        List<CredentialRow> created = new ArrayList<>();
+        List<Employee> newEmployees = new ArrayList<>();
+        for (PendingEmployee row : checked.rows) {
+            String tempPassword = generateTemporaryPassword();
+            Employee employee = new Employee();
+            employee.setId(IdGenerator.newId("emp"));
+            employee.setEmployeeNo(row.employeeNo);
+            employee.setDisplayName(row.displayName);
+            employee.setDepartmentId(row.departmentId);
+            employee.setPhone(row.phone);
+            employee.setPasswordHash(passwordEncoder.encode(tempPassword));
+            employee.setStatus("active");
+            employee.setAdmin(false);
+            employee.setHasOutageDisposition(false);
+            employee.setMustChangePassword(true);
+            employee.setFailedLoginCount(0);
+            newEmployees.add(employee);
+            created.add(new CredentialRow(row.employeeNo, row.displayName, tempPassword));
+        }
         employeeRepository.saveAllAndFlush(newEmployees);
         auditService.log("employee.import", "EmployeeImport", importId, null,
                 Map.of("created", newEmployees.size(), "skipped", skippedRows.size()), "员工批量建档");
@@ -229,7 +325,7 @@ public class EmployeeImportService {
     }
 
     private boolean validateHeaders(Row headerRow) {
-        if (headerRow.getLastCellNum() != HEADERS.length) {
+        if (hasExtraValues(headerRow)) {
             return false;
         }
         for (int i = 0; i < HEADERS.length; i++) {
@@ -240,8 +336,18 @@ public class EmployeeImportService {
         return true;
     }
 
+    private boolean hasExtraValues(Row row) {
+        // Some Excel editors retain formatting on empty cells beyond the template.
+        if (row.getLastCellNum() <= HEADERS.length) return false;
+        for (var cell : row) {
+            int index = cell.getColumnIndex();
+            if (index >= HEADERS.length && !cellValue(row, index).isBlank()) return true;
+        }
+        return false;
+    }
+
     private boolean isEmptyRow(Row row) {
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < HEADERS.length; i++) {
             if (!cellValue(row, i).isBlank()) {
                 return false;
             }

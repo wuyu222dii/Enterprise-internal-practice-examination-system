@@ -109,19 +109,22 @@ class PublishExamIntegrationTest {
                         .content("{\"ruleLines\":[]}"))
                 .andExpect(status().isUnprocessableEntity());
 
-        mockMvc.perform(post("/questions/q_demo_01/versions")
-                        .header("Authorization", "Bearer " + adminToken)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {
-                                  "type": "singleChoice",
-                                  "stem": "改题后不应出现在已发布卷",
-                                  "options": [{"key":"A","text":"1"},{"key":"B","text":"2"}],
-                                  "standardAnswer": ["B"],
-                                  "difficulty": "easy"
-                                }
-                                """))
-                .andExpect(status().isCreated());
+        var revision = post("/questions/q_demo_01/versions")
+                    .header("Authorization", "Bearer " + adminToken)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("""
+                            {
+                              "type": "singleChoice",
+                              "baseVersionId": "qv_demo_01",
+                              "stem": "改题后不应出现在已发布卷",
+                              "options": [{"key":"A","text":"1"},{"key":"B","text":"2"}],
+                              "standardAnswer": ["B"],
+                              "difficulty": "easy"
+                            }
+                            """);
+        mockMvc.perform(revision).andExpect(status().isCreated());
+        mockMvc.perform(revision).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("QST_VERSION_CONFLICT"));
 
         String attemptId = TestExamHelper.startAttempt(mockMvc, objectMapper, examToken, examId);
         mockMvc.perform(get("/attempts/" + attemptId + "/paper")
@@ -196,6 +199,10 @@ class PublishExamIntegrationTest {
         mockMvc.perform(get("/attempts/" + attemptId + "/result").header("Authorization", "Bearer " + examToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.visibility.showExplanation").value(true))
+                .andExpect(jsonPath("$.data.attempts[0].isOfficialAttempt").value(true))
+                .andExpect(jsonPath("$.data.attempts[0].passed").doesNotExist())
+                .andExpect(jsonPath("$.data.attempts[0].items").doesNotExist())
+                .andExpect(jsonPath("$.data.items[0].earnedScore").doesNotExist())
                 .andExpect(jsonPath("$.data.items[0].stem").isNotEmpty())
                 .andExpect(jsonPath("$.data.items[0].standardAnswer").doesNotExist())
                 .andExpect(jsonPath("$.data.items[0].userAnswer").doesNotExist())

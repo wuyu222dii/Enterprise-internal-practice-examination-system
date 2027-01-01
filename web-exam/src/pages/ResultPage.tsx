@@ -20,40 +20,92 @@ interface ResultItem {
   type?: string
   itemId: string
   stem?: string
+  options?: { key: string; text: string }[]
+  score?: number
+  earnedScore?: number
   isCorrect?: boolean
   userAnswer?: string[]
   standardAnswer?: string[]
   explanation?: string
 }
 
-interface AttemptResult {
+interface AttemptSummary {
   attemptId: string
   examId?: string
-  examTitle?: string
   attemptNumber?: number
-  remainingAttempts: number
-  canStartNewAttempt: boolean
-  lifecycle: string
   attemptStatus: string
-  activeAttemptId?: string
-  runStatus?: string
   voided?: boolean
   employeeVisibleReason?: string
-  resultState?: 'available' | 'closing' | 'locked' | 'cancelled'
-  resultLocked?: boolean
-  submitted?: boolean
+  startedAt?: string
   submittedAt?: string | null
-  neutralMessage?: string | null
-  cancelNotice?: string | null
-  visibility: ResultVisibility
   totalScore?: number
   isOfficialAttempt?: boolean
   maxScore?: number
   passed?: boolean
+}
+
+interface AttemptResult extends AttemptSummary {
+  examTitle?: string
+  attempts?: AttemptSummary[]
+  remainingAttempts: number
+  canStartNewAttempt: boolean
+  lifecycle: string
+  activeAttemptId?: string
+  runStatus?: string
+  resultState?: 'available' | 'closing' | 'locked' | 'cancelled'
+  resultLocked?: boolean
+  submitted?: boolean
+  neutralMessage?: string | null
+  cancelNotice?: string | null
+  visibility: ResultVisibility
   passingScore?: number
   correctCount?: number
   wrongCount?: number
   items?: ResultItem[]
+}
+
+const attemptLabels: Record<string, string> = {
+  inProgress: '作答中', submitting: '交卷处理中', completed: '已交卷',
+  voided: '已作废，不计次数和官方成绩', terminated: '已终止',
+}
+
+function AttemptHistory({ result, available }: { result: AttemptResult; available: boolean }) {
+  const rows = result.attempts
+  if (!rows?.length) return null
+  const official = available && rows.find(row => row.isOfficialAttempt && !row.voided && row.totalScore != null)
+  return (
+    <section className="card attempt-history" aria-label="历次作答">
+      <div className="task-heading">
+        <h2>历次作答 <small>共 {rows.length} 次</small></h2>
+        {official && <span>官方成绩 {official.totalScore} / {official.maxScore} 分 · 第 {official.attemptNumber} 次</span>}
+      </div>
+      <ol>
+        {rows.map(row => {
+          const current = row.attemptId === result.attemptId
+          const status = row.voided ? 'voided' : row.attemptStatus
+          const valid = available && status === 'completed'
+          return (
+            <li key={row.attemptId} aria-current={current ? 'page' : undefined}>
+              <div>
+                <strong>第 {row.attemptNumber} 次</strong>　{attemptLabels[status] || '作答记录'}
+                {available && row.voided && row.employeeVisibleReason && <p>{row.employeeVisibleReason}</p>}
+                <p>开卷　{formatEnterpriseTime(row.startedAt)}</p>
+                {row.submittedAt && <p>交卷　{formatEnterpriseTime(row.submittedAt)}</p>}
+              </div>
+              <div className="button-row">
+                {valid && row.totalScore != null && <strong>{row.totalScore} / {row.maxScore} 分</strong>}
+                {valid && row.passed != null && <span className={row.passed ? 'result-pass' : 'result-fail'}>
+                  {row.passed ? '通过' : '未通过'}
+                </span>}
+                {current ? <span className="result-score">当前查看</span>
+                  : valid && <Link to={`/attempts/${row.attemptId}/result`}>查看第 {row.attemptNumber} 次</Link>}
+              </div>
+            </li>
+          )
+        })}
+      </ol>
+    </section>
+  )
 }
 
 export default function ResultPage() {
@@ -98,11 +150,11 @@ export default function ResultPage() {
   const summaryVisible = result?.attemptStatus === 'completed' && visibility?.summaryVisible
   const resultState = result?.lifecycle === 'cancelled' ? 'cancelled' : result?.resultLocked ? 'locked' : result?.resultState
   const voided = result?.voided || result?.attemptStatus === 'voided'
-  const available = resultState === 'available' && result?.lifecycle !== 'cancelled'
+  const available = resultState === 'available' && result?.runStatus !== 'paused'
   const canReview = available && !voided && summaryVisible && result?.lifecycle === 'ended'
     && result.runStatus === 'normal' && !result.activeAttemptId && result.canStartNewAttempt === false
     && visibility?.perItemReviewAllowed && (visibility.showAnswers || visibility.showExplanation)
-  const canRetake = available && !result?.activeAttemptId && result?.runStatus !== 'paused' && result?.canStartNewAttempt && result.remainingAttempts > 0
+  const canRetake = available && !result?.activeAttemptId && result?.canStartNewAttempt && result.remainingAttempts > 0
 
   const showSummary = available && !voided && summaryVisible
   const items = canReview ? result.items ?? [] : []
@@ -123,17 +175,19 @@ export default function ResultPage() {
         <section className="card result-card">
           <div role="status" className="result-lead">
             <h2>{resultState === 'cancelled' ? '考试已取消' : resultState === 'locked' ? '结果已锁定'
-              : voided ? '本次作答已作废' : resultState === 'closing' ? '考试正在收尾'
-              : result.submitted ? '作答已提交' : result.attemptStatus === 'submitting' ? '交卷处理中' : '作答记录'}</h2>
+              : result.runStatus === 'paused' ? '考试暂停中' : voided ? '本次作答已作废'
+              : resultState === 'closing' ? '考试正在收尾'
+              : result.submitted ? '作答已提交' : attemptLabels[result.attemptStatus] || '作答记录'}</h2>
             {result.submitted && (
               <p>{result.submittedAt ? `提交时间　${formatEnterpriseTime(result.submittedAt)}` : '已收到本次提交。'}</p>
             )}
           </div>
           {resultState === 'cancelled' && <p>{result.employeeVisibleReason || result.cancelNotice || '本场考试已取消。'}</p>}
           {resultState === 'locked' && <p>异常处理中，成绩暂不可见。请等待企业通知。</p>}
+          {result.runStatus === 'paused' && resultState === 'available' && <p>请等待考试恢复，暂停期间不展示成绩和逐题内容。</p>}
           {resultState === 'closing' && <p>{result.neutralMessage || '正在确认考试状态，暂不公开成绩与逐题内容。'}</p>}
           {available && voided && result.employeeVisibleReason && <p>{result.employeeVisibleReason}</p>}
-          {available && !voided && !summaryVisible && <p>成绩尚未公开，请稍后再查看。</p>}
+          {available && !voided && result.submitted && !summaryVisible && <p>成绩尚未公开，请稍后再查看。</p>}
           {showSummary && (
             <dl className="result-stats">
               {visibility?.showScore && result.totalScore != null && (
@@ -170,7 +224,7 @@ export default function ResultPage() {
               )}
             </dl>
           )}
-          {available && (
+          {(available || result.activeAttemptId) && (
             <div className="button-row">
               {result.activeAttemptId ? <Link to={`/exams/${result.examId}`}>查看进行中的作答</Link>
                 : canRetake && result.examId ? (
@@ -183,6 +237,7 @@ export default function ResultPage() {
           )}
         </section>
       )}
+      {result && <AttemptHistory result={result} available={available} />}
       {items.length > 0 && (
         <section className="review-section">
           <div className="task-toolbar">
@@ -199,13 +254,21 @@ export default function ResultPage() {
               <li key={item.itemId} className="card review-item">
                 <div className="review-item-header">
                   <span>第 {index + 1} 题</span>
+                  {visibility?.showAnswers && item.score != null && (
+                    <span>{visibility.showScore && item.earnedScore != null ? `得分 ${item.earnedScore} / ` : '分值 '}{item.score} 分</span>
+                  )}
                   {visibility?.showAnswers && item.isCorrect != null && (
                     <span className={item.isCorrect ? 'result-pass' : 'result-fail'}>
-                      {item.isCorrect ? '正确' : '错误'}
+                      {item.isCorrect ? '正确' : item.userAnswer?.length ? '错误' : '未作答'}
                     </span>
                   )}
                 </div>
                 {item.stem && <h3>{item.stem}</h3>}
+                {visibility?.showAnswers && !!item.options?.length && (
+                  <ul className="review-options">
+                    {item.options.map(option => <li key={option.key}><strong>{option.key}</strong>{option.text}</li>)}
+                  </ul>
+                )}
                 {visibility?.showAnswers && item.userAnswer && (
                   <p className="review-answer">你的答案：{item.userAnswer.join(', ') || '未作答'}</p>
                 )}

@@ -8,6 +8,9 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 public interface QuestionRepository extends JpaRepository<Question, String> {
+    @Query("select q.questionBankId from Question q where q.id = :id")
+    java.util.Optional<String> bankIdFor(@Param("id") String id);
+
     @Query("""
             select q from Question q
             where q.questionBankId = :bankId and (:category = '' or q.categoryId = :category)

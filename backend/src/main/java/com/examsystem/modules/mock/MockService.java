@@ -323,6 +323,7 @@ public class MockService {
                 row.put("standardAnswer", JsonHelper.toStringList(version.getStandardAnswer()));
                 row.put("explanation", version.getExplanation());
                 row.put("isCorrect", correct);
+                row.put("earnedScore", correct ? item.getScore() : BigDecimal.ZERO);
             }
             row.put("score", item.getScore());
             review.add(row);

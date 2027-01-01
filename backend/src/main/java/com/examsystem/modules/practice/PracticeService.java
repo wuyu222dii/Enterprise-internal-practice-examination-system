@@ -90,9 +90,9 @@ public class PracticeService {
                 .toList();
     }
 
-    public List<Map<String, Object>> listTaxonomy(String bankId) {
+    public List<Map<String, Object>> listTaxonomy(String bankId, boolean wrongBook) {
         List<Map<String, Object>> categories = questionService.listPracticeTaxonomy(bankId);
-        List<Candidate> pool = sessionItemRepository.candidates(bankId);
+        List<Candidate> pool = candidates(bankId, SecurityUtils.getCurrentEmployeeId(), wrongBook);
         Map<String, Long> counts = pool.stream().collect(Collectors.groupingBy(Candidate::getCategoryId, Collectors.counting()));
         Map<String, Long> points = pool.stream().filter(c -> c.getKnowledgePointId() != null)
                 .collect(Collectors.groupingBy(Candidate::getKnowledgePointId, Collectors.counting()));
@@ -103,7 +103,10 @@ public class PracticeService {
             for (Map<String, Object> point : knowledgePoints) {
                 point.put("availableCount", points.getOrDefault(point.get("id"), 0L));
             }
+            if (wrongBook) category.put("knowledgePoints", knowledgePoints.stream()
+                    .filter(point -> points.containsKey(point.get("id"))).toList());
         }
+        if (wrongBook) categories.removeIf(category -> !counts.containsKey(category.get("id")));
         return categories;
     }
 
@@ -238,9 +241,10 @@ public class PracticeService {
         session.setFinishedAt(Instant.now());
     }
 
-    public PageDto<Map<String, Object>> listWrongBook(String bankId, boolean history, int page, int pageSize) {
+    public PageDto<Map<String, Object>> listWrongBook(String bankId, String categoryId, String knowledgePointId,
+                                                      boolean history, int page, int pageSize) {
         String employeeId = SecurityUtils.getCurrentEmployeeId();
-        Page<WrongBookEntry> result = wrongBookRepository.list(employeeId, bankId, history, PageRequest.of(page - 1, pageSize));
+        var result = wrongBookRepository.list(employeeId, bankId, categoryId, knowledgePointId, history, PageRequest.of(page - 1, pageSize));
         return new PageDto<>(result.getContent().stream().map(this::wrongBookToDto).toList(),
                 result.getTotalElements(), page, pageSize);
     }
@@ -253,8 +257,18 @@ public class PracticeService {
                 result.getTotalElements(), page, pageSize);
     }
 
+    private List<Candidate> candidates(String bankId, String employeeId, boolean wrongBook) {
+        List<Candidate> pool = new ArrayList<>(sessionItemRepository.candidates(bankId));
+        if (wrongBook) {
+            Set<String> pending = Set.copyOf(wrongBookRepository.pendingIds(employeeId));
+            pool.removeIf(c -> !pending.contains(c.getQuestionId()));
+        }
+        return pool;
+    }
+
     private List<Candidate> selectQuestions(CreatePracticeSessionRequest request, String employeeId) {
-        List<Candidate> pool = new ArrayList<>(sessionItemRepository.candidates(request.questionBankId()));
+        boolean wrongBook = "wrongBook".equals(request.mode());
+        List<Candidate> pool = candidates(request.questionBankId(), employeeId, wrongBook);
         switch (request.mode()) {
             case "sequential" -> {
                 if (pool.isEmpty()) throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "当前可用 0 题", 422);
@@ -279,14 +293,10 @@ public class PracticeService {
                 if (due.isEmpty()) throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "当前没有到期的可复习题目", 422);
                 return due;
             }
-            case "wrongBook" -> {
-                Set<String> pending = Set.copyOf(wrongBookRepository.pendingIds(employeeId));
-                pool.removeIf(c -> !pending.contains(c.getQuestionId()));
-            }
-            case "targeted" -> {
+            case "wrongBook", "targeted" -> {
                 String category = request.scope() == null ? null : request.scope().categoryId();
                 String point = request.scope() == null ? null : request.scope().knowledgePointId();
-                if ((category == null || category.isBlank()) && (point == null || point.isBlank())) {
+                if (!wrongBook && (category == null || category.isBlank()) && (point == null || point.isBlank())) {
                     throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "请选择分类或知识点", 422);
                 }
                 if (category != null && !category.isBlank()) pool.removeIf(c -> !category.equals(c.getCategoryId()));
@@ -296,7 +306,7 @@ public class PracticeService {
             default -> throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "未知练习模式", 422);
         }
         int count = request.questionCount() == null ? 0 : request.questionCount();
-        boolean allWrong = "wrongBook".equals(request.mode()) && count == pool.size() && count > 0 && count <= 50;
+        boolean allWrong = wrongBook && count == pool.size() && count > 0 && count <= 50;
         if ((!allWrong && !List.of(10, 20, 50).contains(count)) || count > pool.size()) {
             throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "题量不符合要求，当前可用 " + pool.size() + " 题", 422);
         }
@@ -408,22 +418,23 @@ public class PracticeService {
                 }).toList();
     }
 
-    private Map<String, Object> wrongBookToDto(WrongBookEntry entry) {
+    private Map<String, Object> wrongBookToDto(WrongBookEntryRepository.WrongBookRow row) {
+        WrongBookEntry entry = row.getEntry();
         Map<String, Object> dto = new HashMap<>();
         dto.put("id", entry.getId());
-        dto.put("questionVersionId", entry.getQuestionVersionId());
+        dto.put("questionVersionId", row.getVersionId());
         dto.put("status", entry.getStatus());
         dto.put("updatedAt", entry.getUpdatedAt());
         dto.put("questionId", entry.getQuestionId());
         dto.put("wrongCount", entry.getWrongCount());
         dto.put("reviewDueAt", entry.getReviewDueAt());
         dto.put("lastWrongAt", entry.getLastWrongAt());
-        QuestionVersion version = questionService.requireVersion(entry.getQuestionVersionId());
-        Question question = questionService.requireQuestion(entry.getQuestionId());
-        dto.put("stem", version.getStem());
-        dto.put("type", version.getType());
-        dto.put("questionBankId", question.getQuestionBankId());
-        dto.put("disabled", !"active".equals(question.getStatus()));
+        dto.put("stem", row.getStem());
+        dto.put("type", row.getQuestionType());
+        dto.put("categoryName", row.getCategoryName());
+        dto.put("knowledgePointName", row.getKnowledgePointName());
+        dto.put("questionBankId", row.getBankId());
+        dto.put("disabled", !"active".equals(row.getQuestionStatus()));
         return dto;
     }
 }

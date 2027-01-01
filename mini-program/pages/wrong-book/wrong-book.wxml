@@ -10,6 +10,18 @@
     <picker disabled="{{loading || starting}}" range="{{banks}}" value="{{bankIndex}}" range-key="name" bindchange="onBankChange">
       <view class="field-input picker-value">{{selected.name}}</view>
     </picker>
+    <block wx:if="{{categories.length > 1}}">
+      <view class="field-label quantity">分类</view>
+      <picker disabled="{{loading || starting}}" range="{{categories}}" value="{{categoryIndex}}" range-key="name" bindchange="onCategoryChange">
+        <view class="field-input picker-value">{{categories[categoryIndex].name}}</view>
+      </picker>
+    </block>
+    <block wx:if="{{points.length > 1}}">
+      <view class="field-label quantity">知识点</view>
+      <picker disabled="{{loading || starting}}" range="{{points}}" value="{{pointIndex}}" range-key="name" bindchange="onPointChange">
+        <view class="field-input picker-value">{{points[pointIndex].name}}</view>
+      </picker>
+    </block>
     <block wx:if="{{activeSession}}">
       <view class="card-meta">请先完成或结束原练习，再重做错题。</view>
       <button class="btn-primary" bindtap="onContinue">继续原练习</button>
@@ -30,6 +42,7 @@
       <text class="tag {{item.disabled || item.status !== 'pending' ? '' : 'warn'}}">{{item.disabled ? '题目已停用' : item.status === 'pending' ? '待练' : '已移出'}}</text>
       <text class="card-meta">累计答错 {{item.wrongCount}} 次</text>
     </view>
+    <view class="card-meta" wx:if="{{item.categoryName || item.knowledgePointName}}">{{item.categoryName}} {{item.knowledgePointName}}</view>
     <view class="stem">{{item.stem}}</view>
     <view class="card-meta">最近答错 {{item.time}}</view>
   </view>
