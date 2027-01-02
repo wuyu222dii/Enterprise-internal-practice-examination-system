@@ -4,7 +4,9 @@ import com.examsystem.common.IdGenerator;
 import com.examsystem.modules.auth.AuthService;
 import com.examsystem.modules.auth.SessionService;
 import com.examsystem.modules.auth.dto.LoginRequest;
-import com.examsystem.modules.exam.ExamService;
+import com.examsystem.modules.exam.ExamAttemptService;
+import com.examsystem.modules.exam.ExamOpeningService;
+import com.examsystem.modules.exam.ExamPaperService;
 import com.examsystem.modules.exam.dto.SaveAnswerRequest;
 import com.examsystem.security.EmployeePrincipal;
 import jakarta.persistence.EntityManager;
@@ -28,19 +30,24 @@ public class CoreFlowCheck {
     private final EntityManager entityManager;
     private final AuthService auth;
     private final SessionService sessions;
-    private final ExamService exams;
+    private final ExamOpeningService opening;
+    private final ExamAttemptService attempts;
+    private final ExamPaperService papers;
     // A stable key per process keeps the probe from evicting every live exam from the rules cache.
     private final String id = IdGenerator.newId("probe");
     private final String password = UUID.randomUUID().toString();
     private final String passwordHash;
 
     public CoreFlowCheck(JdbcTemplate jdbc, EntityManager entityManager, AuthService auth,
-                         SessionService sessions, ExamService exams, PasswordEncoder encoder) {
+                         SessionService sessions, ExamAttemptService attempts, ExamPaperService papers,
+                         ExamOpeningService opening, PasswordEncoder encoder) {
         this.jdbc = jdbc;
         this.entityManager = entityManager;
         this.auth = auth;
         this.sessions = sessions;
-        this.exams = exams;
+        this.attempts = attempts;
+        this.opening = opening;
+        this.papers = papers;
         this.passwordHash = encoder.encode(password);
     }
 
@@ -87,17 +94,17 @@ public class CoreFlowCheck {
                 SELECT ?, ?, 1, jsonb_build_object('candidateVersionIds', jsonb_build_array(id)), 1, 1
                 FROM question_versions ORDER BY id LIMIT 1
                 """, id, id);
-        String attempt = (String) exams.startAttempt(id, id).get("attemptId");
-        exams.getPaper(attempt);
+        String attempt = (String) opening.startAttempt(id, id).get("attemptId");
+        papers.getPaper(attempt);
         String item = jdbc.queryForObject("SELECT id FROM exam_paper_items WHERE exam_attempt_id=?", String.class, attempt);
-        var saved = exams.saveAnswer(attempt, item, new SaveAnswerRequest(List.of("A"), 1));
+        var saved = attempts.saveAnswer(attempt, item, new SaveAnswerRequest(List.of("A"), 1));
         entityManager.flush();
         entityManager.clear();
-        if (!"saved".equals(saved.saveStatus()) || !(exams.getAttemptDetail(attempt).get("confirmedAnswers")
+        if (!"saved".equals(saved.saveStatus()) || !(papers.getAttemptDetail(attempt).get("confirmedAnswers")
                 instanceof List<?> answers) || answers.size() != 1) {
             throw new IllegalStateException("Probe save was not readable");
         }
-        exams.submitAttempt(attempt, "manual");
+        attempts.submitOnce(attempt, id, "manual");
         entityManager.flush();
         if (!Boolean.TRUE.equals(jdbc.queryForObject(
                 "SELECT EXISTS(SELECT 1 FROM exam_results WHERE exam_attempt_id=?)", Boolean.class, attempt))) {

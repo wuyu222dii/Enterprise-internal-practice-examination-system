@@ -4,6 +4,10 @@ import com.examsystem.common.ApiResponse;
 import com.examsystem.common.MetaFactory;
 import com.examsystem.common.PageDto;
 import com.examsystem.modules.mock.dto.CreateMockAttemptRequest;
+import com.examsystem.modules.mock.dto.MockAttemptSummary;
+import com.examsystem.modules.mock.dto.MockAttemptSummary.Created;
+import com.examsystem.modules.mock.dto.MockAttemptSummary.Detail;
+import com.examsystem.modules.mock.dto.MockBank;
 import com.examsystem.modules.mock.dto.SaveAnswerRequest;
 import com.examsystem.modules.mock.dto.SaveAnswerResponse;
 import jakarta.validation.Valid;
@@ -27,35 +31,41 @@ import java.util.Map;
 public class MockController {
 
     private final MockService mockService;
+    private final MockSubmissionService submissions;
+    private final MockReviewService reviews;
     private final MetaFactory metaFactory;
 
-    public MockController(MockService mockService, MetaFactory metaFactory) {
+    public MockController(MockService mockService, MockSubmissionService submissions,
+                          MockReviewService reviews, MetaFactory metaFactory) {
         this.mockService = mockService;
+        this.submissions = submissions;
+        this.reviews = reviews;
         this.metaFactory = metaFactory;
     }
 
     @GetMapping("/banks")
-    public ApiResponse<List<Map<String, Object>>> listBanks() {
+    public ApiResponse<List<MockBank>> listBanks() {
         return ApiResponse.ok(mockService.listBanks(), metaFactory.build());
     }
 
     @GetMapping("/attempts/active")
-    public ApiResponse<Map<String, Object>> getActiveAttempt() {
-        return ApiResponse.ok(mockService.getActiveAttempt(), metaFactory.build());
+    public ApiResponse<Object> getActiveAttempt() {
+        var active = mockService.getActiveAttempt();
+        return ApiResponse.ok(active.isPresent() ? active.get() : Map.of(), metaFactory.build());
     }
 
     @PostMapping("/attempts")
-    public ResponseEntity<ApiResponse<Map<String, Object>>> createAttempt(
+    public ResponseEntity<ApiResponse<Created>> createAttempt(
             @RequestHeader("Idempotency-Key") String idempotencyKey,
             @Valid @RequestBody CreateMockAttemptRequest request
     ) {
-        Map<String, Object> result = mockService.createAttempt(request, idempotencyKey);
+        Created result = mockService.createAttempt(request, idempotencyKey);
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(ApiResponse.ok(result, metaFactory.build()));
     }
 
     @GetMapping("/attempts/{id}")
-    public ApiResponse<Map<String, Object>> getAttempt(@PathVariable String id) {
+    public ApiResponse<Detail> getAttempt(@PathVariable String id) {
         return ApiResponse.ok(mockService.getAttempt(id), metaFactory.build());
     }
 
@@ -74,28 +84,28 @@ public class MockController {
     }
 
     @PostMapping("/attempts/{id}/submit")
-    public ApiResponse<Object> submit(
+    public ApiResponse<MockAttemptSummary> submit(
             @PathVariable String id,
             @RequestHeader("Idempotency-Key") String idempotencyKey
     ) {
-        return ApiResponse.ok(mockService.submit(id), metaFactory.build());
+        return ApiResponse.ok(submissions.submit(id), metaFactory.build());
     }
 
     @PostMapping("/attempts/{id}/abandon")
-    public ApiResponse<Object> abandon(@PathVariable String id) {
-        return ApiResponse.ok(mockService.abandon(id), metaFactory.build());
+    public ApiResponse<MockAttemptSummary> abandon(@PathVariable String id) {
+        return ApiResponse.ok(submissions.abandon(id), metaFactory.build());
     }
 
     @GetMapping("/attempts/{id}/result")
     public ApiResponse<Map<String, Object>> getResult(@PathVariable String id) {
-        return ApiResponse.ok(mockService.getResult(id), metaFactory.build());
+        return ApiResponse.ok(reviews.getResult(id), metaFactory.build());
     }
 
     @GetMapping("/records")
-    public ApiResponse<PageDto<Map<String, Object>>> listRecords(
+    public ApiResponse<PageDto<MockAttemptSummary>> listRecords(
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "20") int pageSize
     ) {
-        return ApiResponse.ok(mockService.listRecords(page, pageSize), metaFactory.build());
+        return ApiResponse.ok(reviews.listRecords(page, pageSize), metaFactory.build());
     }
 }

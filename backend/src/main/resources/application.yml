@@ -68,6 +68,8 @@ server:
     connection-timeout: 20s
     # Preserve idle connections between normal 20-second answer saves.
     keep-alive-timeout: 60s
+    # Reuse gateway connections across a full 100-item paper plus login and polling.
+    max-keep-alive-requests: 1000
 
 exam:
   security:

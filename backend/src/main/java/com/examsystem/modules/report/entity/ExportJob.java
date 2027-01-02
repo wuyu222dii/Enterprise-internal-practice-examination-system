@@ -1,12 +1,19 @@
 package com.examsystem.modules.report.entity;
 
-import jakarta.persistence.*;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
 import org.hibernate.annotations.CreationTimestamp;
+
 import java.time.Instant;
 
 @Entity
 @Table(name = "export_jobs")
 public class ExportJob {
+    public static final String COMPLETED = "completed";
+    public static final String HISTORY_SUFFIX = "-history.xlsx";
+
     @Id private String id;
     @Column(name = "exam_id", nullable = false, length = 32) private String examId;
     @Column(nullable = false, length = 20) private String status = "pending";

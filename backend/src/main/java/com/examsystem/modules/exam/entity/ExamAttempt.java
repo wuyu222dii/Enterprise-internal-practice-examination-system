@@ -1,19 +1,28 @@
 package com.examsystem.modules.exam.entity;
 
-import jakarta.persistence.*;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
 import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.UpdateTimestamp;
+
 import java.time.Instant;
 
 @Entity
 @Table(name = "exam_attempts")
 public class ExamAttempt {
+
+    public static final String IN_PROGRESS = "inProgress";
+    public static final String SUBMITTING = "submitting";
+    public static final String COMPLETED = "completed";
+
     @Id private String id;
     @Column(name = "exam_id", nullable = false, length = 32) private String examId;
     @Column(name = "employee_id", nullable = false, length = 32) private String employeeId;
     @Column(name = "published_version_id", nullable = false, length = 32) private String publishedVersionId;
     @Column(name = "attempt_number", nullable = false) private int attemptNumber;
-    @Column(name = "attempt_status", nullable = false, length = 30) private String attemptStatus = "inProgress";
+    @Column(name = "attempt_status", nullable = false, length = 30) private String attemptStatus = IN_PROGRESS;
     @Column(name = "participation_status", length = 30) private String participationStatus;
     @Column(name = "result_status", length = 30) private String resultStatus;
     @Column(name = "attention_reason", length = 200) private String attentionReason;

@@ -2,7 +2,6 @@ package com.examsystem.modules.audit;
 
 import com.examsystem.common.ApiResponse;
 import com.examsystem.common.MetaFactory;
-import com.examsystem.common.JsonHelper;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -21,16 +20,16 @@ import java.util.Map;
 @PreAuthorize("hasRole('ADMIN')")
 public class AuditController {
 
-    private final AuditService auditService;
+    private final AuditQueryService queries;
     private final MetaFactory metaFactory;
 
-    public AuditController(AuditService auditService, MetaFactory metaFactory) {
-        this.auditService = auditService;
+    public AuditController(AuditQueryService queries, MetaFactory metaFactory) {
+        this.queries = queries;
         this.metaFactory = metaFactory;
     }
 
     @GetMapping
-    public ApiResponse<AuditService.AuditPage> listAuditLogs(
+    public ApiResponse<AuditQueryService.AuditPage> listAuditLogs(
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "20") int pageSize,
             @RequestParam(required = false) Long snapshot,
@@ -38,10 +37,8 @@ public class AuditController {
             @RequestParam(required = false) String targetType,
             @RequestParam(required = false) String targetId
     ) {
-        var filters = auditService.filters(actionType, targetType, targetId, snapshot);
-        var records = auditService.list(page, pageSize, filters);
-        auditService.log("audit.view", "AuditLog", null, null, Map.of("page", page, "count", records.items().size()), null);
-        return ApiResponse.ok(records, metaFactory.build());
+        var filters = queries.filters(actionType, targetType, targetId, snapshot);
+        return ApiResponse.ok(queries.view(page, pageSize, filters), metaFactory.build());
     }
 
     @GetMapping(value = "/export", produces = "application/json")
@@ -54,30 +51,18 @@ public class AuditController {
             @RequestParam(required = false) String targetId,
             HttpServletResponse response
     ) throws IOException {
-        var filters = auditService.filters(actionType, targetType, targetId, snapshot);
-        var singlePage = page == null && pageSize == null ? null :
-                auditService.list(page == null ? 1 : page, pageSize == null ? 20 : pageSize, filters);
+        var filters = queries.filters(actionType, targetType, targetId, snapshot);
+        var singlePage = queries.exportPage(page, pageSize, filters);
         response.setContentType("application/json");
         response.setHeader("Content-Disposition", "attachment; filename=audit.json");
         response.setHeader("Cache-Control", "no-store");
         var writer = new BufferedWriter(new OutputStreamWriter(response.getOutputStream(), StandardCharsets.UTF_8));
-        long count;
-        if (singlePage == null) {
-            count = auditService.exportAll(filters, writer);
-        } else {
-            writer.write(JsonHelper.toJson(singlePage));
-            writer.flush();
-            count = singlePage.items().size();
-        }
-        auditService.log("audit.export", "AuditLog", null, null, Map.of(
-                "snapshot", filters.snapshot(), "actionType", filters.actionType(), "targetType", filters.targetType(),
-                "targetId", filters.targetId(), "count", count, "page", singlePage == null ? "all" : singlePage.page()), null);
+        long count = queries.writeExport(filters, singlePage, writer);
+        queries.recordExport(filters, singlePage, count);
     }
 
     @GetMapping("/integrity")
     public ApiResponse<Map<String, Object>> verifyIntegrity() {
-        var result = auditService.verifyIntegrity();
-        auditService.log("audit.verify", "AuditLog", null, null, result, null);
-        return ApiResponse.ok(result, metaFactory.build());
+        return ApiResponse.ok(queries.verifyIntegrity(), metaFactory.build());
     }
 }

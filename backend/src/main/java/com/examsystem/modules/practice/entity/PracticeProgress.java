@@ -17,12 +17,16 @@ import java.time.Instant;
 public class PracticeProgress {
     @Id
     private String id;
+
     @Column(name = "employee_id", nullable = false, length = 32)
     private String employeeId;
+
     @Column(name = "question_bank_id", nullable = false, length = 32)
     private String questionBankId;
+
     @Column(name = "last_question_id", length = 32)
     private String lastQuestionId;
+
     @UpdateTimestamp
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;

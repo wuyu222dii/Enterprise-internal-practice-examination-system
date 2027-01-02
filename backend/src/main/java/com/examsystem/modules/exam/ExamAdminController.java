@@ -3,6 +3,8 @@ package com.examsystem.modules.exam;
 import com.examsystem.common.ApiResponse;
 import com.examsystem.common.MetaFactory;
 import com.examsystem.common.PageDto;
+import com.examsystem.modules.exam.dto.CancelExamRequest;
+import com.examsystem.modules.exam.dto.PublishRequest;
 import com.examsystem.modules.outage.OutageService;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -26,17 +28,22 @@ import java.util.Map;
 @PreAuthorize("hasRole('ADMIN')")
 public class ExamAdminController {
 
-    private final ExamService examService;
+    private final ExamManagementService management;
+    private final ExamPublicationService publication;
+    private final ExamMonitorService monitor;
     private final OutageService outageService;
     private final ExamMakeupService makeup;
     private final ExamAnalysisService analysis;
     private final MetaFactory metaFactory;
 
-    public ExamAdminController(ExamService examService, OutageService outageService, MetaFactory metaFactory,
+    public ExamAdminController(ExamManagementService management, ExamPublicationService publication,
+                               ExamMonitorService monitor, OutageService outageService, MetaFactory metaFactory,
                                ExamMakeupService makeup, ExamAnalysisService analysis) {
         this.makeup = makeup;
         this.analysis = analysis;
-        this.examService = examService;
+        this.management = management;
+        this.publication = publication;
+        this.monitor = monitor;
         this.outageService = outageService;
         this.metaFactory = metaFactory;
     }
@@ -47,18 +54,18 @@ public class ExamAdminController {
             @RequestParam(defaultValue = "20") int pageSize,
             @RequestParam(defaultValue = "") String keyword
     ) {
-        return ApiResponse.ok(examService.listAdminExams(page, pageSize, keyword.strip()), metaFactory.build());
+        return ApiResponse.ok(management.listAdminExams(page, pageSize, keyword.strip()), metaFactory.build());
     }
 
     @PostMapping
     public ResponseEntity<ApiResponse<Map<String, Object>>> createExam(@RequestBody Map<String, Object> body) {
         return ResponseEntity.status(HttpStatus.CREATED)
-                .body(ApiResponse.ok(examService.createExam(body), metaFactory.build()));
+                .body(ApiResponse.ok(management.createExam(body), metaFactory.build()));
     }
 
     @GetMapping("/{id}")
     public ApiResponse<Map<String, Object>> getExam(@PathVariable String id) {
-        return ApiResponse.ok(examService.getAdminExam(id), metaFactory.build());
+        return ApiResponse.ok(management.getAdminExam(id), metaFactory.build());
     }
 
     @PostMapping("/{id}/copy")
@@ -78,67 +85,67 @@ public class ExamAdminController {
 
     @PatchMapping("/{id}")
     public ApiResponse<Object> patchExam(@PathVariable String id, @RequestBody Map<String, Object> body) {
-        examService.patchExam(id, body);
+        management.patchExam(id, body);
         return ApiResponse.ok(Collections.emptyMap(), metaFactory.build());
     }
 
     @GetMapping("/{id}/description-revisions")
     public ApiResponse<List<Map<String, Object>>> listDescriptionRevisions(@PathVariable String id) {
-        return ApiResponse.ok(examService.listDescriptionRevisions(id), metaFactory.build());
+        return ApiResponse.ok(management.listDescriptionRevisions(id), metaFactory.build());
     }
 
     @PutMapping("/{id}/wizard/basic")
     public ApiResponse<Object> wizardBasic(@PathVariable String id, @RequestBody Map<String, Object> body) {
-        examService.updateWizardStep(id, "basic", body);
+        management.updateWizardStep(id, "basic", body);
         return ApiResponse.ok(Collections.emptyMap(), metaFactory.build());
     }
 
     @PutMapping("/{id}/wizard/rules")
     public ApiResponse<Object> wizardRules(@PathVariable String id, @RequestBody Map<String, Object> body) {
-        examService.updateWizardStep(id, "rules", body);
+        management.updateWizardStep(id, "rules", body);
         return ApiResponse.ok(Collections.emptyMap(), metaFactory.build());
     }
 
     @PutMapping("/{id}/wizard/assignees")
     public ApiResponse<Object> wizardAssignees(@PathVariable String id, @RequestBody Map<String, Object> body) {
-        examService.updateWizardStep(id, "assignees", body);
+        management.updateWizardStep(id, "assignees", body);
         return ApiResponse.ok(Collections.emptyMap(), metaFactory.build());
     }
 
     @PutMapping("/{id}/wizard/visibility")
     public ApiResponse<Object> wizardVisibility(@PathVariable String id, @RequestBody Map<String, Object> body) {
-        examService.updateWizardStep(id, "visibility", body);
+        management.updateWizardStep(id, "visibility", body);
         return ApiResponse.ok(Collections.emptyMap(), metaFactory.build());
     }
 
     @PutMapping("/{id}/wizard/review")
     public ApiResponse<Object> wizardReview(@PathVariable String id, @RequestBody Map<String, Object> body) {
-        examService.updateWizardStep(id, "review", body);
+        management.updateWizardStep(id, "review", body);
         return ApiResponse.ok(Collections.emptyMap(), metaFactory.build());
     }
 
     @PostMapping("/{id}/preflight")
     public ApiResponse<Map<String, Object>> preflight(@PathVariable String id,
-            @RequestBody(required = false) ExamService.PublishRequest request) {
-        return ApiResponse.ok(examService.preflight(id, request), metaFactory.build());
+            @RequestBody(required = false) PublishRequest request) {
+        return ApiResponse.ok(publication.preflight(id, request), metaFactory.build());
     }
 
     @PostMapping("/{id}/publish")
     public ApiResponse<Object> publish(@PathVariable String id,
-            @RequestBody(required = false) ExamService.PublishRequest request) {
-        examService.publishExam(id, request);
+            @RequestBody(required = false) PublishRequest request) {
+        publication.publishExam(id, request);
         return ApiResponse.ok(Collections.emptyMap(), metaFactory.build());
     }
 
     @PostMapping("/{id}/cancel")
-    public ApiResponse<Object> cancel(@PathVariable String id, @RequestBody Map<String, String> body) {
-        examService.cancelExam(id, body.get("employeeVisibleReason"), body.get("internalReason"));
+    public ApiResponse<Object> cancel(@PathVariable String id, @RequestBody CancelExamRequest body) {
+        management.cancelExam(id, body.employeeVisibleReason(), body.internalReason());
         return ApiResponse.ok(Collections.emptyMap(), metaFactory.build());
     }
 
     @GetMapping("/{id}/monitor")
     public ApiResponse<Map<String, Object>> monitor(@PathVariable String id) {
-        return ApiResponse.ok(examService.getMonitor(id), metaFactory.build());
+        return ApiResponse.ok(monitor.getMonitor(id), metaFactory.build());
     }
 
     @PostMapping("/{id}/pause")

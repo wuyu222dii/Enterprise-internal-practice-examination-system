@@ -22,31 +22,6 @@ public interface QuestionVersionRepository extends JpaRepository<QuestionVersion
     Optional<QuestionVersion> findTopByQuestionIdOrderByVersionNoDesc(String questionId);
 
     /**
-     * Latest active version of every question in a bank, optionally narrowed to a category or
-     * knowledge point. Scope filtering happens in the database so a 10,000-question bank never gets
-     * loaded into memory just to be filtered.
-     */
-    @Query("""
-            SELECT v FROM QuestionVersion v
-            WHERE v.questionId IN (
-                    SELECT q.id FROM Question q
-                    WHERE q.questionBankId = :bankId
-                      AND q.status = 'active'
-                      AND (:categoryId IS NULL OR q.categoryId = :categoryId)
-                      AND (:knowledgePointId IS NULL OR q.knowledgePointId = :knowledgePointId)
-                  )
-              AND v.status = 'active'
-              AND v.versionNo = (
-                  SELECT MAX(v2.versionNo) FROM QuestionVersion v2 WHERE v2.questionId = v.questionId
-              )
-            """)
-    List<QuestionVersion> findLatestActiveByBankAndScope(
-            @Param("bankId") String bankId,
-            @Param("categoryId") String categoryId,
-            @Param("knowledgePointId") String knowledgePointId
-    );
-
-    /**
      * Candidate pool as bare ids. Paper generation only needs to draw a handful of ids at random, so
      * hydrating 10,000 versions with their stems and option JSON per attempt start is wasteful.
      * {@code type} is optional; pass null to accept every question type.

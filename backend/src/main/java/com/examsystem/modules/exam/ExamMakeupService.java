@@ -104,7 +104,7 @@ public class ExamMakeupService {
         exams.save(draft);
         audit.log(makeup ? "exam.makeup.create" : "exam.copy", "Exam", draft.getId(), null,
                 Map.of("sourceExamId", id, "makeup", makeup), null);
-        return Map.of("id", draft.getId(), "title", draft.getTitle(), "lifecycle", "draft");
+        return Map.of("id", draft.getId(), "title", draft.getTitle(), "lifecycle", Exam.DRAFT);
     }
 
     private Map<String, Object> copyConfiguration(Exam source) {
@@ -155,7 +155,7 @@ public class ExamMakeupService {
     }
 
     private Coverage summarize(Exam root, List<Exam> all) {
-        if (!"ended".equals(lifecycle.resolveLifecycle(root))) throw invalid("仅可汇总已结束且未取消的原考试");
+        if (!Exam.ENDED.equals(lifecycle.resolveLifecycle(root))) throw invalid("仅可汇总已结束且未取消的原考试");
         Set<String> passed = new HashSet<>();
         Set<String> valid = new HashSet<>();
         Set<String> attempted = new HashSet<>();
@@ -164,11 +164,11 @@ public class ExamMakeupService {
         for (Exam round : all) {
             String state = lifecycle.resolveLifecycle(round);
             info.add(new Round(round.getId(), round.getTitle(), state));
-            if ("cancelled".equals(state)) continue;
+            if (Exam.CANCELLED.equals(state)) continue;
             if (round.isResultLocked()) {
                 throw BusinessException.of(ErrorCode.REP_RESULT_LOCKED, "关联考试结果已锁定，暂时无法汇总", 409);
             }
-            if (!"ended".equals(state)) {
+            if (!Exam.ENDED.equals(state)) {
                 settled = false;
                 continue;
             }

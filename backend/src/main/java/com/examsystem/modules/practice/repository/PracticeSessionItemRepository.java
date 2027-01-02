@@ -4,11 +4,13 @@ import com.examsystem.modules.practice.entity.PracticeSessionItem;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+
+import java.time.Instant;
 import java.util.List;
 
 public interface PracticeSessionItemRepository extends JpaRepository<PracticeSessionItem, String> {
     interface Candidate {
-        java.time.Instant getCreatedAt();
+        Instant getCreatedAt();
         String getBankId();
         String getQuestionId();
         String getVersionId();

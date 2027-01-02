@@ -1,0 +1,155 @@
+2027-01-02 本地隔离抽样，时间为 NZDT。以下摘录 k6 统计和 psql 校验结果。
+
+基线 fb879e5
+CAP-01 assignees_preview_s=0.650 preflight_freeze_s=1.344
+17:11:04 old save exm_2b8663bfa19849fc refold1798863062
+psql:verify-capacity.sql:121: NOTICE:  Verified 500 employees, exam exm_2b8663bfa19849fc, scenario sustained
+CAP-01 assignees_preview_s=0.570 preflight_freeze_s=1.159
+17:13:03 old open exm_48aeff6cb8da4b6c refold1798863062
+psql:verify-capacity.sql:121: NOTICE:  Verified 500 employees, exam exm_48aeff6cb8da4b6c, scenario open
+17:13:59 old fill exm_48aeff6cb8da4b6c refold1798863062
+17:16:12 old fill exm_48aeff6cb8da4b6c refold1798863372
+17:17:25 old submit exm_48aeff6cb8da4b6c refold1798863372
+psql:verify-capacity.sql:121: NOTICE:  Verified 500 employees, exam exm_48aeff6cb8da4b6c, scenario manual
+
+[old-save]
+checks_total.......: 8000    68.586467/s
+checks_failed......: 0.00%   0 out of 8000
+answer_save_duration...........: min=4.71ms med=7.68ms  p(95)=18.21ms  p(99)=43.64ms max=139.82ms count=2500
+answers_confirmed..............: 2500   21.433271/s
+first_answer_save_duration.....: min=6.17ms med=11.43ms p(95)=42.47ms  p(99)=60.95ms max=139.82ms count=500
+first_answers_confirmed........: 500    4.286654/s
+login_launch_ms................: min=1ms    med=6ms     p(95)=94ms     p(99)=97ms    max=98ms     count=500
+service_failures...............: 0.00%  0 out of 9500
+session_setup_failures.........: 0.00%  0 out of 500
+verified_employees.............: 500    4.286654/s
+http_req_failed................: 0.00%  0 out of 9500
+http_reqs......................: 9500   81.44643/s
+
+[old-open]
+checks_total.......: 1500    27.27036/s
+checks_failed......: 0.00%   0 out of 1500
+attempt_start_duration.........: min=13.94ms med=17.86ms p(95)=26.91ms  p(99)=43.65ms  max=197.54ms count=500
+burst_completed................: 500    9.09012/s
+service_failures...............: 0.00%  0 out of 1500
+http_req_failed................: 0.00%  0 out of 1500
+http_reqs......................: 1500   27.27036/s
+
+[old-fill-initial]
+checks_total.......: 50957  515.932208/s
+checks_failed......: 0.02%  15 out of 50957
+papers_prepared................: 485   4.910554/s
+service_failures...............: 0.02% 15 out of 50459
+http_req_failed................: 0.02% 15 out of 50459
+http_reqs......................: 50459 510.89003/s
+
+[old-fill]
+checks_total.......: 51500   716.083555/s
+checks_failed......: 0.00%   0 out of 51500
+papers_prepared................: 500   6.952268/s
+service_failures...............: 0.00% 0 out of 51000
+http_req_failed................: 0.00% 0 out of 51000
+http_reqs......................: 51000 709.131288/s
+
+[old-submit]
+checks_total.......: 1500    27.26841/s
+checks_failed......: 0.00%   0 out of 1500
+attempt_submit_duration........: min=13.79ms med=19.97ms  p(95)=34.65ms p(99)=49.73ms  max=94.4ms   count=500
+burst_completed................: 500    9.08947/s
+service_failures...............: 0.00%  0 out of 1500
+http_req_failed................: 0.00%  0 out of 1500
+http_reqs......................: 1500   27.26841/s
+
+重构联调，调整连接复用之前
+CAP-01 assignees_preview_s=0.539 preflight_freeze_s=1.104
+17:21:42 new save exm_72caf690eb324ac5 refnew1798863700
+psql:verify-capacity.sql:121: NOTICE:  Verified 500 employees, exam exm_72caf690eb324ac5, scenario sustained
+CAP-01 assignees_preview_s=0.515 preflight_freeze_s=1.023
+17:23:41 new open exm_5a560822c4f3465f refnew1798863700
+psql:verify-capacity.sql:121: NOTICE:  Verified 500 employees, exam exm_5a560822c4f3465f, scenario open
+17:24:36 new fill exm_5a560822c4f3465f refnew1798863700
+
+[new-save]
+checks_total.......: 8000    68.575662/s
+checks_failed......: 0.00%   0 out of 8000
+answer_save_duration...........: min=4.43ms med=7.35ms p(95)=14.13ms  p(99)=21.05ms max=62.67ms count=2500
+answers_confirmed..............: 2500   21.429894/s
+first_answer_save_duration.....: min=5.65ms med=7.74ms p(95)=16.41ms  p(99)=26.91ms max=62.67ms count=500
+first_answers_confirmed........: 500    4.285979/s
+login_launch_ms................: min=1ms    med=6ms    p(95)=23ms     p(99)=31ms    max=32ms    count=500
+service_failures...............: 0.00%  0 out of 9500
+session_setup_failures.........: 0.00%  0 out of 500
+verified_employees.............: 500    4.285979/s
+http_req_failed................: 0.00%  0 out of 9500
+http_reqs......................: 9500   81.433599/s
+
+[new-open]
+checks_total.......: 1500    27.270779/s
+checks_failed......: 0.00%   0 out of 1500
+attempt_start_duration.........: min=13.63ms med=15.97ms  p(95)=21.13ms  p(99)=28.23ms max=52.29ms  count=500
+burst_completed................: 500    9.09026/s
+service_failures...............: 0.00%  0 out of 1500
+http_req_failed................: 0.00%  0 out of 1500
+http_reqs......................: 1500   27.270779/s
+
+[new-fill]
+checks_total.......: 50882  443.288549/s
+checks_failed......: 0.01%  9 out of 50882
+papers_prepared................: 491   4.277636/s
+service_failures...............: 0.01% 9 out of 50382
+http_req_failed................: 0.01% 9 out of 50382
+http_reqs......................: 50382 438.932504/s
+
+最终重测
+CAP-01 assignees_preview_s=0.653 preflight_freeze_s=1.301
+17:27:30 final save exm_cc51a0aeed484208 reffinal1798864049
+psql:verify-capacity.sql:121: NOTICE:  Verified 500 employees, exam exm_cc51a0aeed484208, scenario sustained
+CAP-01 assignees_preview_s=0.504 preflight_freeze_s=1.074
+17:29:29 final open exm_ee6c850e6603434d reffinal1798864049
+psql:verify-capacity.sql:121: NOTICE:  Verified 500 employees, exam exm_ee6c850e6603434d, scenario open
+17:30:25 final fill exm_ee6c850e6603434d reffinal1798864049
+17:31:04 final submit exm_ee6c850e6603434d reffinal1798864049
+psql:verify-capacity.sql:121: NOTICE:  Verified 500 employees, exam exm_ee6c850e6603434d, scenario manual
+
+[final-save]
+checks_total.......: 8000    68.609896/s
+checks_failed......: 0.00%   0 out of 8000
+answer_save_duration...........: min=4.67ms med=7.15ms  p(95)=23.79ms  p(99)=62.68ms max=113.78ms count=2500
+answers_confirmed..............: 2500   21.440592/s
+first_answer_save_duration.....: min=5.93ms med=10.38ms p(95)=61.42ms  p(99)=78.65ms max=113.78ms count=500
+first_answers_confirmed........: 500    4.288118/s
+login_launch_ms................: min=1ms    med=97ms    p(95)=146ms    p(99)=148ms   max=148ms    count=500
+service_failures...............: 0.00%  0 out of 9500
+session_setup_failures.........: 0.00%  0 out of 500
+verified_employees.............: 500    4.288118/s
+http_req_failed................: 0.00%  0 out of 9500
+http_reqs......................: 9500   81.474251/s
+
+[final-open]
+checks_total.......: 1500    27.271731/s
+checks_failed......: 0.00%   0 out of 1500
+attempt_start_duration.........: min=13.67ms med=17.66ms  p(95)=26.13ms  p(99)=36.37ms  max=139.73ms count=500
+burst_completed................: 500    9.090577/s
+service_failures...............: 0.00%  0 out of 1500
+http_req_failed................: 0.00%  0 out of 1500
+http_reqs......................: 1500   27.271731/s
+
+[final-fill]
+checks_total.......: 51500   1316.862812/s
+checks_failed......: 0.00%   0 out of 51500
+papers_prepared................: 500   12.785076/s
+service_failures...............: 0.00% 0 out of 51000
+http_req_failed................: 0.00% 0 out of 51000
+http_reqs......................: 51000 1304.077736/s
+
+[final-submit]
+checks_total.......: 1500    27.271229/s
+checks_failed......: 0.00%   0 out of 1500
+attempt_submit_duration........: min=13.77ms med=16.72ms  p(95)=20.83ms  p(99)=24.63ms  max=42.46ms  count=500
+burst_completed................: 500    9.09041/s
+service_failures...............: 0.00%  0 out of 1500
+http_req_failed................: 0.00%  0 out of 1500
+http_reqs......................: 1500   27.271229/s
+
+[Chrome 单页 exam.answer.confirmed，单位 ms，升序]
+25.8, 26.3, 26.7, 26.9, 26.9, 27.0, 27.3, 27.4, 27.7, 27.8, 27.9, 28.0, 28.1, 28.2, 28.5, 28.6, 28.6, 28.6, 28.7, 28.8, 28.9, 29.0, 29.2, 29.2, 30.1, 30.1, 30.2, 30.4, 31.3, 31.9

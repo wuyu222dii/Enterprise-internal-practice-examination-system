@@ -8,6 +8,7 @@ import com.examsystem.modules.auth.dto.BindMiniProgramRequest;
 import com.examsystem.modules.auth.dto.ChangePasswordRequest;
 import com.examsystem.modules.auth.dto.LoginRequest;
 import com.examsystem.modules.auth.dto.LoginResponse;
+import com.examsystem.modules.auth.dto.OpenIdResponse;
 import com.examsystem.modules.auth.dto.PasswordResetRequest;
 import com.examsystem.modules.auth.dto.ResolveOpenIdRequest;
 import com.examsystem.modules.auth.dto.SessionResponse;
@@ -35,14 +36,26 @@ import java.util.concurrent.TimeUnit;
 @RequestMapping("/auth")
 public class AuthController {
 
+    private static final int LOGIN_CONCURRENCY = 8;
+
     private final AuthService authService;
+    private final WechatBindingService wechatBindingService;
+    private final SmsChallengeService smsChallengeService;
     private final MetaFactory metaFactory;
     private final Optional<LoginThrottle> loginThrottle;
     // Queue before the transaction so password checks and audit waits cannot exhaust the 60 connections.
-    private final Semaphore loginSlots = new Semaphore(8, true);
-    private final Semaphore miniLoginSlots = new Semaphore(8, true);
+    private final Semaphore loginSlots = new Semaphore(LOGIN_CONCURRENCY, true);
+    private final Semaphore miniLoginSlots = new Semaphore(LOGIN_CONCURRENCY, true);
 
-    public AuthController(AuthService authService, MetaFactory metaFactory, Optional<LoginThrottle> loginThrottle) {
+    public AuthController(
+            AuthService authService,
+            WechatBindingService wechatBindingService,
+            SmsChallengeService smsChallengeService,
+            MetaFactory metaFactory,
+            Optional<LoginThrottle> loginThrottle
+    ) {
+        this.wechatBindingService = wechatBindingService;
+        this.smsChallengeService = smsChallengeService;
         this.loginThrottle = loginThrottle;
         this.authService = authService;
         this.metaFactory = metaFactory;
@@ -70,7 +83,9 @@ public class AuthController {
             response = authService.login(request);
         } catch (BusinessException ex) {
             authService.auditLoginFailure(request.employeeNo(), ex.getCode());
-            if (ex.getCode() != ErrorCode.AUTH_INVALID_CREDENTIALS) throw ex;
+            if (ex.getCode() != ErrorCode.AUTH_INVALID_CREDENTIALS) {
+                throw ex;
+            }
             long delay = loginThrottle.map(throttle -> throttle.recordFailure(http.getRemoteAddr())).orElse(0L);
             if (delay == 0) {
                 throw ex;
@@ -104,13 +119,13 @@ public class AuthController {
 
     @PostMapping("/sms/send")
     public ApiResponse<Object> sendSms(@Valid @RequestBody SmsSendRequest request) {
-        authService.sendSms(request);
+        smsChallengeService.sendSms(request);
         return ApiResponse.ok(Collections.emptyMap(), metaFactory.build());
     }
 
     @PostMapping("/sms/verify")
     public ApiResponse<SmsVerifyResponse> verifySms(@Valid @RequestBody SmsVerifyRequest request) {
-        return ApiResponse.ok(authService.verifySms(request), metaFactory.build());
+        return ApiResponse.ok(smsChallengeService.verifySms(request), metaFactory.build());
     }
 
     @PostMapping("/password-reset")
@@ -126,18 +141,18 @@ public class AuthController {
 
     @PostMapping("/mini-program/bind")
     public ApiResponse<Object> bindMiniProgram(@Valid @RequestBody BindMiniProgramRequest request) {
-        authService.bindMiniProgram(request);
+        wechatBindingService.bindMiniProgram(request);
         return ApiResponse.ok(Collections.emptyMap(), metaFactory.build());
     }
 
     @PostMapping("/mini-program/unbind")
     public ApiResponse<Object> unbindMiniProgram(@Valid @RequestBody UnbindMiniProgramRequest request) {
-        authService.unbindMiniProgram(request);
+        wechatBindingService.unbindMiniProgram(request);
         return ApiResponse.ok(Collections.emptyMap(), metaFactory.build());
     }
 
     @PostMapping("/mini-program/openid")
-    public ApiResponse<Object> resolveOpenId(@Valid @RequestBody ResolveOpenIdRequest request) {
-        return ApiResponse.ok(authService.resolveOpenId(request), metaFactory.build());
+    public ApiResponse<OpenIdResponse> resolveOpenId(@Valid @RequestBody ResolveOpenIdRequest request) {
+        return ApiResponse.ok(wechatBindingService.resolveOpenId(request), metaFactory.build());
     }
 }

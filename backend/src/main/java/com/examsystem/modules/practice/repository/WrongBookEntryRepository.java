@@ -6,6 +6,8 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
@@ -51,7 +53,7 @@ public interface WrongBookEntryRepository extends JpaRepository<WrongBookEntry, 
             and q.questionBankId = :bank order by w.reviewDueAt, w.id
             """)
     List<String> dueIds(@Param("employee") String employee, @Param("bank") String bank,
-                        @Param("now") java.time.Instant now);
+                        @Param("now") Instant now);
 
     @Query("select w.questionId from WrongBookEntry w where w.employeeId = :employee and w.status = 'pending'")
     List<String> pendingIds(@Param("employee") String employee);

@@ -1,7 +1,11 @@
 package com.examsystem.modules.audit.entity;
 
 import com.examsystem.common.JsonColumn;
-import jakarta.persistence.*;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+
 import java.time.Instant;
 
 @Entity

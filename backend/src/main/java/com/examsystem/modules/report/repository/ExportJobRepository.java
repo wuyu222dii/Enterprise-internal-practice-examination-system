@@ -7,7 +7,5 @@ import java.time.Instant;
 import java.util.List;
 
 public interface ExportJobRepository extends JpaRepository<ExportJob, String> {
-    List<ExportJob> findByExamIdOrderByCreatedAtDesc(String examId);
-
     List<ExportJob> findByFileKeyIsNotNullAndExpiresAtBefore(Instant expiresAt);
 }

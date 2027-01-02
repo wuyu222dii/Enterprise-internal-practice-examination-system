@@ -43,7 +43,9 @@ public class SessionService {
         }
 
         private static String fingerprint(String openId) {
-            if (openId == null || openId.isBlank()) return "";
+            if (openId == null || openId.isBlank()) {
+                return "";
+            }
             try {
                 return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                         .digest(openId.getBytes(StandardCharsets.UTF_8)));
@@ -63,11 +65,17 @@ public class SessionService {
 
     public Optional<Session> getSession(String token) {
         String value = redisTemplate.opsForValue().get(sessionKey(token));
-        if (value == null) return Optional.empty();
+        if (value == null) {
+            return Optional.empty();
+        }
         String[] fields = value.split(":", -1);
         // Legacy employee-only sessions must reauthenticate to acquire a client scope.
-        if (fields.length != 3 || fields[0].isBlank() || !CLIENTS.contains(fields[1])) return Optional.empty();
-        if ("miniProgram".equals(fields[1]) && fields[2].length() != 64) return Optional.empty();
+        if (fields.length != 3 || fields[0].isBlank() || !CLIENTS.contains(fields[1])) {
+            return Optional.empty();
+        }
+        if ("miniProgram".equals(fields[1]) && fields[2].length() != 64) {
+            return Optional.empty();
+        }
         return Optional.of(new Session(fields[0], fields[1], fields[2]));
     }
 

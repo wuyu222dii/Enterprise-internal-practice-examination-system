@@ -199,14 +199,14 @@ class QuestionImportParserTest {
 
     @Test
     void compactOptionPrefixWithoutSeparatorIsParsed() {
-        QuestionImportParser.SplitContent split = QuestionImportParser.splitStemAndOptions(
+        QuestionOptions.SplitContent split = QuestionOptions.splitStemAndOptions(
                 "未依据（）设置报警装置。\nAGB50160、GB51283\nBGB50160、GB16808\nCGB/T 50493、GB51283\nDGB/T 50493、GB16808"
         );
         assertThat(split.stem()).contains("报警装置");
         assertThat(split.options()).extracting(o -> o.get("key")).containsExactly("A", "B", "C", "D");
         assertThat(split.options().get(0).get("text")).isEqualTo("GB50160、GB51283");
 
-        QuestionImportParser.SplitContent numeric = QuestionImportParser.splitStemAndOptions(
+        QuestionOptions.SplitContent numeric = QuestionOptions.splitStemAndOptions(
                 "原则上不得超过（）人\nA2\nB3\nC4\nD5"
         );
         assertThat(numeric.options().get(0).get("text")).isEqualTo("2");
@@ -215,10 +215,10 @@ class QuestionImportParserTest {
 
     @Test
     void commaAndCompactMultipleChoiceAnswersSplitToKeys() {
-        assertThat(QuestionImportParser.splitChoiceAnswer("A,C")).containsExactly("A", "C");
-        assertThat(QuestionImportParser.splitChoiceAnswer("AC")).containsExactly("A", "C");
-        assertThat(QuestionImportParser.splitChoiceAnswer("A,B,C,D")).containsExactly("A", "B", "C", "D");
-        assertThat(QuestionImportParser.splitChoiceAnswer("ABCDE")).containsExactly("A", "B", "C", "D", "E");
+        assertThat(QuestionOptions.splitChoiceAnswer("A,C")).containsExactly("A", "C");
+        assertThat(QuestionOptions.splitChoiceAnswer("AC")).containsExactly("A", "C");
+        assertThat(QuestionOptions.splitChoiceAnswer("A,B,C,D")).containsExactly("A", "B", "C", "D");
+        assertThat(QuestionOptions.splitChoiceAnswer("ABCDE")).containsExactly("A", "B", "C", "D", "E");
     }
 
     @Test

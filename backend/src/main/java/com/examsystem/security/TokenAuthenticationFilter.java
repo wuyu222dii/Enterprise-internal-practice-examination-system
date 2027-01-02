@@ -2,8 +2,8 @@ package com.examsystem.security;
 
 import com.examsystem.common.BusinessException;
 import com.examsystem.common.ErrorCode;
-import com.examsystem.modules.auth.SessionService;
 import com.examsystem.modules.auth.SessionService.Session;
+import com.examsystem.modules.auth.SessionService;
 import com.examsystem.modules.organization.entity.Employee;
 import com.examsystem.modules.organization.repository.EmployeeRepository;
 import jakarta.servlet.FilterChain;
@@ -25,6 +25,10 @@ import java.util.regex.Pattern;
 
 @Component
 public class TokenAuthenticationFilter extends OncePerRequestFilter {
+    private static final String BEARER = "Bearer ";
+    private static final Pattern REMINDERS = Pattern.compile("(GET|POST) /reminders/exm_[A-Za-z0-9_-]+");
+    private static final Pattern ADMIN = Pattern.compile("/(admin|departments|employees|import|question-banks"
+            + "|categories|knowledge-points|questions|question-versions|actuator)(/.*)?");
     private static final Set<String> ACCOUNT = Set.of("GET /auth/session", "POST /auth/login", "POST /auth/logout",
             "POST /auth/change-password", "POST /auth/sms/send", "POST /auth/sms/verify", "POST /auth/password-reset");
     private static final Set<String> WECHAT = Set.of("POST /auth/mini-program/bind", "POST /auth/mini-program/unbind",
@@ -59,29 +63,41 @@ public class TokenAuthenticationFilter extends OncePerRequestFilter {
             boolean external = policy.publicEntry(request);
             String path = request.getRequestURI().substring(request.getContextPath().length());
             String action = request.getMethod() + " " + path;
-            boolean mobileRoute = ACCOUNT.contains(action) || WECHAT.contains(action)
-                    || action.matches("(GET|POST) /reminders/exm_[A-Za-z0-9_-]+")
-                    || EXAM_READ.matcher(action).matches() || STUDY.matcher(action).matches();
-            if (external && !mobileRoute) throw forbidden();
-
-            String authorization = request.getHeader("Authorization");
-            if (authorization != null && authorization.startsWith("Bearer ")) {
-                String token = authorization.substring(7).trim();
-                Session session = sessionService.getSession(token).orElse(null);
-                if (session != null) {
-                    Employee employee = employeeRepository.findById(session.employeeId()).orElse(null);
-                    if (employee != null && "active".equals(employee.getStatus())
-                            && (employee.getLockedUntil() == null || !employee.getLockedUntil().isAfter(Instant.now()))) {
-                        authenticate(request, token, session, employee);
-                        enforceAccess(session, employee, external, mobileRoute, action, path);
-                    }
-                }
+            boolean mobileRoute = isMobileRoute(action);
+            if (external && !mobileRoute) {
+                throw forbidden();
             }
+            authenticateIfPresent(request, external, mobileRoute, action, path);
         } catch (BusinessException ex) {
             resolver.resolveException(request, response, null, ex);
             return;
         }
         filterChain.doFilter(request, response);
+    }
+
+    private static boolean isMobileRoute(String action) {
+        return ACCOUNT.contains(action) || WECHAT.contains(action) || REMINDERS.matcher(action).matches()
+                || EXAM_READ.matcher(action).matches() || STUDY.matcher(action).matches();
+    }
+
+    private void authenticateIfPresent(HttpServletRequest request, boolean external, boolean mobileRoute,
+                                       String action, String path) {
+        String authorization = request.getHeader("Authorization");
+        if (authorization == null || !authorization.startsWith(BEARER)) {
+            return;
+        }
+        String token = authorization.substring(BEARER.length()).trim();
+        Session session = sessionService.getSession(token).orElse(null);
+        if (session == null) {
+            return;
+        }
+        Employee employee = employeeRepository.findById(session.employeeId()).orElse(null);
+        if (employee == null || !"active".equals(employee.getStatus())
+                || (employee.getLockedUntil() != null && employee.getLockedUntil().isAfter(Instant.now()))) {
+            return;
+        }
+        authenticate(request, token, session, employee);
+        enforceAccess(session, employee, external, mobileRoute, action, path);
     }
 
     private void authenticate(HttpServletRequest request, String token, Session session, Employee employee) {
@@ -112,7 +128,7 @@ public class TokenAuthenticationFilter extends OncePerRequestFilter {
                 if (!path.startsWith("/exams/") && !path.startsWith("/attempts/")) throw forbidden();
             }
             case "adminWeb" -> {
-                if (!path.matches("/(admin|departments|employees|import|question-banks|categories|knowledge-points|questions|question-versions|actuator)(/.*)?")) {
+                if (!ADMIN.matcher(path).matches()) {
                     throw forbidden();
                 }
             }

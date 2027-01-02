@@ -20,10 +20,11 @@ import java.util.List;
 @Configuration
 public class WebConfig {
 
+    private static final String LOCAL_ORIGINS = "http://localhost:*,http://127.0.0.1:*";
     private final List<String> allowedOriginPatterns;
 
     public WebConfig(
-            @Value("${exam.cors.allowed-origin-patterns:http://localhost:*,http://127.0.0.1:*}")
+            @Value("${exam.cors.allowed-origin-patterns:" + LOCAL_ORIGINS + "}")
             String allowedOriginPatterns
     ) {
         List<String> patterns = Arrays.stream(allowedOriginPatterns.split(","))
@@ -31,7 +32,7 @@ public class WebConfig {
                 .filter(s -> !s.isEmpty())
                 .toList();
         this.allowedOriginPatterns = patterns.isEmpty()
-                ? List.of("http://localhost:*", "http://127.0.0.1:*")
+                ? List.of(LOCAL_ORIGINS.split(","))
                 : patterns;
     }
 
@@ -50,7 +51,7 @@ public class WebConfig {
         config.setAllowedOriginPatterns(allowedOriginPatterns);
         config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         config.setAllowedHeaders(List.of("*"));
-        config.setExposedHeaders(List.of("X-Request-Id"));
+        config.setExposedHeaders(List.of(RequestIdFilter.REQUEST_ID_HEADER));
         config.setAllowCredentials(true);
         config.setMaxAge(3600L);
 

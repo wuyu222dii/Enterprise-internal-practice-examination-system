@@ -67,7 +67,7 @@ public class ExamScores {
     }
 
     public static boolean valid(ExamAttempt attempt, ExamResult result) {
-        return !attempt.isVoided() && "completed".equals(attempt.getAttemptStatus())
+        return !attempt.isVoided() && ExamAttempt.COMPLETED.equals(attempt.getAttemptStatus())
                 && result != null && result.isOfficialValid();
     }
 
@@ -138,7 +138,7 @@ public class ExamScores {
                 return;
             }
             usedAttempts++;
-            if ("inProgress".equals(attempt.getAttemptStatus()) || "submitting".equals(attempt.getAttemptStatus())) {
+            if (ExamAttempt.IN_PROGRESS.equals(attempt.getAttemptStatus()) || ExamAttempt.SUBMITTING.equals(attempt.getAttemptStatus())) {
                 activeAttempt = attempt;
             }
             if (!valid(attempt, result)) {
@@ -157,6 +157,14 @@ public class ExamScores {
         public List<ExamAttempt> attempts() { return attempts; }
         public ExamResult result(ExamAttempt attempt) { return results.get(attempt.getId()); }
         public int totalAttempts() { return attempts.size(); }
+        int remainingAttempts(Map<String, Object> config) {
+            BigDecimal threshold = ExamScores.passingScore(config);
+            if (threshold == null || Boolean.TRUE.equals(passed(threshold))) {
+                return 0;
+            }
+            return Math.max(0, ExamConfig.intValue(config.get("maxAttempts"), 1) - usedAttempts);
+        }
+
         public int usedAttempts() { return usedAttempts; }
         public int validAttempts() { return validAttempts; }
         public ExamAttempt latestAttempt() { return attempts.isEmpty() ? null : attempts.get(attempts.size() - 1); }
@@ -167,11 +175,11 @@ public class ExamScores {
         public Boolean passed(BigDecimal threshold) { return ExamScores.passed(officialResult, threshold); }
 
         public String participationStatus(String lifecycle) {
-            if ("cancelled".equals(lifecycle)) {
+            if (Exam.CANCELLED.equals(lifecycle)) {
                 return "已取消";
             }
             if (attempts.isEmpty()) {
-                return "ended".equals(lifecycle) ? "缺考" : "未参加";
+                return Exam.ENDED.equals(lifecycle) ? "缺考" : "未参加";
             }
             if (activeAttempt != null) {
                 return "考试中";
@@ -184,8 +192,8 @@ public class ExamScores {
         BigDecimal threshold = passingScore(exam);
         int assigned = 0, joined = 0, inProgress = 0, completed = 0, valid = 0, passed = 0, failed = 0, count = 0;
         BigDecimal sum = BigDecimal.ZERO, max = null, min = null;
-        boolean ended = "ended".equals(lifecycle);
-        boolean cancelled = "cancelled".equals(lifecycle);
+        boolean ended = Exam.ENDED.equals(lifecycle);
+        boolean cancelled = Exam.CANCELLED.equals(lifecycle);
         boolean official = !cancelled && !exam.isResultLocked();
         for (var employee : assignments.summarize(exam.getId(), exam.getPublishedVersionId())) {
             assigned++;

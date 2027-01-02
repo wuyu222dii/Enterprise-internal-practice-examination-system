@@ -62,12 +62,12 @@ public class ExamAttentionService {
     }
 
     private static boolean active(ExamAttempt a) {
-        return "inProgress".equals(a.getAttemptStatus()) || "submitting".equals(a.getAttemptStatus());
+        return ExamAttempt.IN_PROGRESS.equals(a.getAttemptStatus()) || ExamAttempt.SUBMITTING.equals(a.getAttemptStatus());
     }
 
     @Transactional
     public List<Map<String, Object>> review(Exam exam, Instant now) {
-        if ("cancelled".equals(exam.getLifecycle()) || exam.getPublishedVersionId() == null) return List.of();
+        if (Exam.CANCELLED.equals(exam.getLifecycle()) || exam.getPublishedVersionId() == null) return List.of();
         var cutoff = now.minusSeconds(60);
         var inconsistent = new HashSet<>(attempts.inconsistentIds(exam.getId(), paperSizes.get(exam.getPublishedVersionId())));
         var ids = new HashSet<>(attempts.attentionIds(exam.getId(), cutoff));
@@ -83,12 +83,12 @@ public class ExamAttentionService {
             if (!a.isVoided() && !"terminated".equals(a.getAttemptStatus())) {
                 if (inconsistent.contains(id)) reason = "试卷或成绩记录异常，请核查";
                 else if (active(a)) {
-                    Instant due = "inProgress".equals(a.getAttemptStatus()) ? a.getExpiresAt()
+                    Instant due = ExamAttempt.IN_PROGRESS.equals(a.getAttemptStatus()) ? a.getExpiresAt()
                             : a.getSubmittedAt() == null ? a.getUpdatedAt() : a.getSubmittedAt();
                     // Flagging a legacy submission with no submittedAt also updates updatedAt.
-                    boolean stalled = "submitting".equals(a.getAttemptStatus()) && a.getSubmittedAt() == null
+                    boolean stalled = ExamAttempt.SUBMITTING.equals(a.getAttemptStatus()) && a.getSubmittedAt() == null
                             && TIMEOUT.equals(a.getAttentionReason());
-                    if ("normal".equals(exam.getRunStatus()) && (stalled || !due.isAfter(cutoff))) reason = TIMEOUT;
+                    if (Exam.NORMAL.equals(exam.getRunStatus()) && (stalled || !due.isAfter(cutoff))) reason = TIMEOUT;
                     else if (SCORING.equals(a.getAttentionReason())) reason = SCORING;
                 }
             }

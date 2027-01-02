@@ -47,6 +47,15 @@ public interface EmployeeRepository extends JpaRepository<Employee, String> {
 
     Optional<Employee> findByMiniProgramOpenId(String miniProgramOpenId);
 
+    interface DepartmentCount {
+        String getDepartmentId();
+        long getTotal();
+    }
+
+    @Query("select e.departmentId as departmentId, count(e) as total from Employee e "
+            + "where e.status = :status group by e.departmentId")
+    List<DepartmentCount> countByDepartment(@Param("status") String status);
+
     long countByDepartmentIdAndStatus(String departmentId, String status);
 
     long countByAdminTrueAndHasOutageDispositionTrueAndStatus(String status);
@@ -82,6 +91,11 @@ public interface EmployeeRepository extends JpaRepository<Employee, String> {
      * Only the two columns batch import needs for duplicate detection, so a 5,000-employee
      * population does not get hydrated into entities.
      */
-    @Query("SELECT e.employeeNo, e.phoneLookup FROM Employee e")
-    List<Object[]> findAllIdentifiers();
+    interface Identifiers {
+        String getEmployeeNo();
+        String getPhoneLookup();
+    }
+
+    @Query("SELECT e.employeeNo as employeeNo, e.phoneLookup as phoneLookup FROM Employee e")
+    List<Identifiers> findAllIdentifiers();
 }

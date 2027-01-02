@@ -1,27 +1,38 @@
 package com.examsystem.common;
 
 import com.examsystem.modules.question.entity.QuestionVersion;
-import com.examsystem.modules.question.QuestionService;
 
 import java.math.BigDecimal;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 
 public final class PaperHelper {
 
     private PaperHelper() {
     }
 
-    public static Map<String, Object> buildPaper(String attemptId, List<PaperItemSource> items, QuestionService questionService) {
+    public static Map<String, Object> buildPaper(
+            String attemptId,
+            List<PaperItemSource> items,
+            Function<Collection<String>, Map<String, QuestionVersion>> loadVersions
+    ) {
         Set<String> versionIds = new LinkedHashSet<>();
         for (PaperItemSource item : items) {
             versionIds.add(item.questionVersionId());
         }
-        Map<String, QuestionVersion> versions = questionService.requireVersions(versionIds);
+        return buildPaper(attemptId, items, loadVersions.apply(versionIds));
+    }
 
+    public static Map<String, Object> buildPaper(
+            String attemptId,
+            List<PaperItemSource> items,
+            Map<String, QuestionVersion> versions
+    ) {
         List<Map<String, Object>> paperItems = items.stream().map(item -> {
             QuestionVersion version = versions.get(item.questionVersionId());
             Map<String, Object> dto = new HashMap<>();

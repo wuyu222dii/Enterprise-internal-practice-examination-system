@@ -1,20 +1,40 @@
 package com.examsystem.modules.question.entity;
 
-import jakarta.persistence.*;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
 import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.UpdateTimestamp;
+
 import java.time.Instant;
 
 @Entity
 @Table(name = "question_banks")
 public class QuestionBank {
-    @Id private String id;
-    @Column(nullable = false, unique = true, length = 200) private String name;
-    @Column(nullable = false, length = 20) private String status = "active";
-    @Column(name = "practice_enabled", nullable = false) private boolean practiceEnabled;
-    @Column(name = "mock_enabled", nullable = false) private boolean mockEnabled;
-    @CreationTimestamp @Column(name = "created_at", nullable = false, updatable = false) private Instant createdAt;
-    @UpdateTimestamp @Column(name = "updated_at", nullable = false) private Instant updatedAt;
+
+    @Id
+    private String id;
+
+    @Column(nullable = false, unique = true, length = 200)
+    private String name;
+
+    @Column(nullable = false, length = 20)
+    private String status = "active";
+
+    @Column(name = "practice_enabled", nullable = false)
+    private boolean practiceEnabled;
+
+    @Column(name = "mock_enabled", nullable = false)
+    private boolean mockEnabled;
+
+    @CreationTimestamp
+    @Column(name = "created_at", nullable = false, updatable = false)
+    private Instant createdAt;
+
+    @UpdateTimestamp
+    @Column(name = "updated_at", nullable = false)
+    private Instant updatedAt;
 
     public String getId() { return id; }
     public void setId(String id) { this.id = id; }

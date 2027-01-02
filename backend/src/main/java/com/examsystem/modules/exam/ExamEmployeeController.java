@@ -16,22 +16,22 @@ import java.util.Map;
 @RequestMapping("/exams")
 public class ExamEmployeeController {
 
-    private final ExamService examService;
+    private final ExamTaskService tasks;
     private final MetaFactory metaFactory;
 
-    public ExamEmployeeController(ExamService examService, MetaFactory metaFactory) {
-        this.examService = examService;
+    public ExamEmployeeController(ExamTaskService tasks, MetaFactory metaFactory) {
+        this.tasks = tasks;
         this.metaFactory = metaFactory;
     }
 
     @GetMapping("/tasks")
     public ApiResponse<List<Map<String, Object>>> listTasks() {
-        return ApiResponse.ok(examService.listExamTasks(), metaFactory.build());
+        return ApiResponse.ok(tasks.listExamTasks(), metaFactory.build());
     }
 
     @GetMapping("/locate")
     public ApiResponse<Map<String, Object>> locate(@RequestParam String examCode) {
-        return ApiResponse.ok(examService.locateExamByCode(examCode), metaFactory.build());
+        return ApiResponse.ok(tasks.locateExamByCode(examCode), metaFactory.build());
     }
 
     @GetMapping("/records")
@@ -39,16 +39,16 @@ public class ExamEmployeeController {
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "20") int pageSize
     ) {
-        return ApiResponse.ok(examService.listExamRecords(page, pageSize), metaFactory.build());
+        return ApiResponse.ok(tasks.listExamRecords(page, pageSize), metaFactory.build());
     }
 
     @GetMapping("/{id}")
     public ApiResponse<Map<String, Object>> getExam(@PathVariable String id) {
-        return ApiResponse.ok(examService.getExamTaskDetail(id), metaFactory.build());
+        return ApiResponse.ok(tasks.getExamTaskDetail(id), metaFactory.build());
     }
 
     @GetMapping("/{id}/active-attempt")
     public ApiResponse<Map<String, Object>> getActiveAttempt(@PathVariable String id) {
-        return ApiResponse.ok(examService.getActiveAttemptForExam(id), metaFactory.build());
+        return ApiResponse.ok(tasks.getActiveAttemptForExam(id), metaFactory.build());
     }
 }

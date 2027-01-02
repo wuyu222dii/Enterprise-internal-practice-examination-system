@@ -1,19 +1,31 @@
 package com.examsystem.modules.exam.entity;
 
 import com.examsystem.common.JsonColumn;
-import jakarta.persistence.*;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
 import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.UpdateTimestamp;
+
 import java.time.Instant;
 
 @Entity
 @Table(name = "exams")
 public class Exam {
+
+    public static final String DRAFT = "draft";
+    public static final String CANCELLED = "cancelled";
+    public static final String OPEN_FOR_ATTEMPT = "openForAttempt";
+    public static final String ENDED = "ended";
+    public static final String NORMAL = "normal";
+    public static final String PAUSED = "paused";
+
     @Id private String id;
     @Column(nullable = false, length = 300) private String title;
     @Column(columnDefinition = "text") private String description;
-    @Column(nullable = false, length = 30) private String lifecycle = "draft";
-    @Column(name = "run_status", nullable = false, length = 20) private String runStatus = "normal";
+    @Column(nullable = false, length = 30) private String lifecycle = DRAFT;
+    @Column(name = "run_status", nullable = false, length = 20) private String runStatus = NORMAL;
     @Column(name = "closed_at") private Instant closedAt;
     @Column(name = "open_start_at") private Instant openStartAt;
     @Column(name = "stop_attempt_at") private Instant stopAttemptAt;
@@ -41,7 +53,7 @@ public class Exam {
     public String getLifecycle() { return lifecycle; }
     public void setLifecycle(String lifecycle) {
         if (!java.util.Objects.equals(this.lifecycle, lifecycle)) {
-            closedAt = "ended".equals(lifecycle) || "cancelled".equals(lifecycle) ? Instant.now() : null;
+            closedAt = ENDED.equals(lifecycle) || CANCELLED.equals(lifecycle) ? Instant.now() : null;
             this.lifecycle = lifecycle;
         }
     }

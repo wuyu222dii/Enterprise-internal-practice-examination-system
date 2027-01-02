@@ -43,7 +43,9 @@ final class SmsWebhookClient {
         } catch (IllegalStateException e) {
             throw e;
         } catch (Exception e) {
-            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
             throw new IllegalStateException("SMS provider unavailable");
         }
     }

@@ -3,6 +3,7 @@ package com.examsystem.modules.importjob;
 import com.examsystem.common.ApiResponse;
 import com.examsystem.common.MetaFactory;
 import com.examsystem.common.PageDto;
+import com.examsystem.modules.importjob.dto.ConfirmImportRequest;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -76,17 +77,9 @@ public class ImportController {
     public ApiResponse<Object> confirm(
             @PathVariable String id,
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
-            @RequestBody Map<String, Object> body
+            @RequestBody ConfirmImportRequest request
     ) {
-        Map<String, Object> hierarchyConfirm = new java.util.HashMap<>();
-        if (body.get("hierarchyConfirm") instanceof Map<?, ?> map) {
-            map.forEach((key, value) -> hierarchyConfirm.put(String.valueOf(key), value));
-        }
-        if (body.containsKey("confirmPendingHierarchy")) {
-            hierarchyConfirm.put("confirmPendingHierarchy", body.get("confirmPendingHierarchy"));
-        }
-        return ApiResponse.ok(importService.confirm(id, String.valueOf(body.get("confirmToken")),
-                hierarchyConfirm, idempotencyKey), metaFactory.build());
+        return ApiResponse.ok(importService.confirm(id, request, idempotencyKey), metaFactory.build());
     }
 
     @PostMapping("/tasks/{id}/cancel")

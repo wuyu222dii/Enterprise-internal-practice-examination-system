@@ -1,23 +1,46 @@
 package com.examsystem.modules.practice.entity;
 
-import jakarta.persistence.*;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
 import org.hibernate.annotations.UpdateTimestamp;
+
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 
 @Entity
 @Table(name = "wrong_book_entries")
 public class WrongBookEntry {
-    @Id private String id;
-    @Column(name = "employee_id", nullable = false, length = 32) private String employeeId;
-    @Column(name = "question_version_id", nullable = false, length = 32) private String questionVersionId;
-    @Column(name = "question_id", length = 32) private String questionId;
-    @Column(name = "wrong_count", nullable = false) private int wrongCount;
-    @Column(name = "last_wrong_at") private Instant lastWrongAt;
-    @Column(name = "review_step", nullable = false) private int reviewStep;
-    @Column(name = "review_due_at") private Instant reviewDueAt;
-    @Column(nullable = false, length = 20) private String status = "pending";
-    @UpdateTimestamp @Column(name = "updated_at", nullable = false) private Instant updatedAt;
+    @Id
+    private String id;
+
+    @Column(name = "employee_id", nullable = false, length = 32)
+    private String employeeId;
+
+    @Column(name = "question_version_id", nullable = false, length = 32)
+    private String questionVersionId;
+
+    @Column(name = "question_id", length = 32)
+    private String questionId;
+
+    @Column(name = "wrong_count", nullable = false)
+    private int wrongCount;
+
+    @Column(name = "last_wrong_at")
+    private Instant lastWrongAt;
+
+    @Column(name = "review_step", nullable = false)
+    private int reviewStep;
+
+    @Column(name = "review_due_at")
+    private Instant reviewDueAt;
+
+    @Column(nullable = false, length = 20)
+    private String status = "pending";
+
+    @UpdateTimestamp @Column(name = "updated_at", nullable = false)
+    private Instant updatedAt;
 
     public String getId() { return id; }
     public void setId(String id) { this.id = id; }
@@ -39,7 +62,9 @@ public class WrongBookEntry {
     public void recordCorrect(Instant now) {
         if ("pending".equals(status)) {
             status = "cleared";
-            if (wrongCount >= 2) reviewDueAt = now.plus(1, ChronoUnit.DAYS);
+            if (wrongCount >= 2) {
+                reviewDueAt = now.plus(1, ChronoUnit.DAYS);
+            }
         } else if (reviewDueAt != null && !now.isBefore(reviewDueAt)) {
             reviewDueAt = switch (++reviewStep) {
                 case 1 -> now.plus(3, ChronoUnit.DAYS);

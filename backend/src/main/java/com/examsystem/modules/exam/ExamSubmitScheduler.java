@@ -12,21 +12,21 @@ public class ExamSubmitScheduler {
 
     private static final Logger log = LoggerFactory.getLogger(ExamSubmitScheduler.class);
 
-    private final ExamService examService;
+    private final ExamAttemptService attempts;
 
-    public ExamSubmitScheduler(ExamService examService) {
-        this.examService = examService;
+    public ExamSubmitScheduler(ExamAttemptService attempts) {
+        this.attempts = attempts;
     }
 
     @Scheduled(fixedDelayString = "${exam.scheduler.auto-submit-ms:5000}")
     public void autoSubmitExpiredAttempts() {
         try {
-            examService.advanceExamLifecycles();
+            attempts.advanceExamLifecycles();
         } catch (Exception e) {
-            log.warn("Advance exam lifecycle failed", e);
+            log.warn("Advance exam lifecycle failed ({})", e.getClass().getSimpleName());
         }
 
-        List<String> attemptIds = examService.findExpiredAttemptIds();
+        List<String> attemptIds = attempts.findExpiredAttemptIds();
         if (attemptIds.isEmpty()) {
             return;
         }
@@ -36,10 +36,10 @@ public class ExamSubmitScheduler {
             try {
                 // Each attempt commits on its own so a single failure cannot take down the batch
                 // when hundreds of attempts expire in the same second (PERF-03).
-                examService.autoSubmitAttempt(attemptId);
+                attempts.autoSubmitAttempt(attemptId);
                 submitted++;
             } catch (Exception e) {
-                log.warn("Auto submit failed for exam attempt {}", attemptId, e);
+                log.warn("Auto submit failed for exam attempt {} ({})", attemptId, e.getClass().getSimpleName());
             }
         }
         log.info("Auto submitted {} of {} expired exam attempts", submitted, attemptIds.size());

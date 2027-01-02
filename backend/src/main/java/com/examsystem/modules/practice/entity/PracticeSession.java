@@ -1,21 +1,45 @@
 package com.examsystem.modules.practice.entity;
 
-import jakarta.persistence.*;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
 import org.hibernate.annotations.CreationTimestamp;
+
 import java.time.Instant;
 
 @Entity
 @Table(name = "practice_sessions")
 public class PracticeSession {
-    @Id private String id;
-    @Column(name = "employee_id", nullable = false, length = 32) private String employeeId;
-    @Column(name = "question_bank_id", nullable = false, length = 32) private String questionBankId;
-    @Column(nullable = false, length = 20) private String mode;
-    @Column(nullable = false, length = 20) private String status = "in_progress";
-    @Column(name = "question_count", nullable = false) private int questionCount;
-    @Column(name = "current_index", nullable = false) private int currentIndex;
-    @CreationTimestamp @Column(name = "created_at", nullable = false, updatable = false) private Instant createdAt;
-    @Column(name = "finished_at") private Instant finishedAt;
+    public static final String IN_PROGRESS = "in_progress";
+    public static final String FINISHED = "finished";
+
+    @Id
+    private String id;
+
+    @Column(name = "employee_id", nullable = false, length = 32)
+    private String employeeId;
+
+    @Column(name = "question_bank_id", nullable = false, length = 32)
+    private String questionBankId;
+
+    @Column(nullable = false, length = 20)
+    private String mode;
+
+    @Column(nullable = false, length = 20)
+    private String status = IN_PROGRESS;
+
+    @Column(name = "question_count", nullable = false)
+    private int questionCount;
+
+    @Column(name = "current_index", nullable = false)
+    private int currentIndex;
+
+    @CreationTimestamp @Column(name = "created_at", nullable = false, updatable = false)
+    private Instant createdAt;
+
+    @Column(name = "finished_at")
+    private Instant finishedAt;
 
     public String getId() { return id; }
     public void setId(String id) { this.id = id; }

@@ -3,11 +3,9 @@ package com.examsystem.modules.exam;
 import com.examsystem.common.ApiResponse;
 import com.examsystem.common.BusinessException;
 import com.examsystem.common.ErrorCode;
-import com.examsystem.common.IdempotencyService;
 import com.examsystem.common.MetaFactory;
 import com.examsystem.modules.exam.dto.SaveAnswerRequest;
 import com.examsystem.modules.exam.dto.SaveAnswerResponse;
-import com.examsystem.security.SecurityUtils;
 import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -25,15 +23,22 @@ import java.util.concurrent.Semaphore;
 @RestController
 public class AttemptController {
 
-    private final ExamService examService;
-    private final IdempotencyService idempotencyService;
+    private static final int MAX_CONCURRENT_OPENINGS = 8;
+
+    private final ExamAttemptService attempts;
+    private final ExamPaperService papers;
+    private final ExamResultService results;
+    private final ExamOpeningService opening;
     private final MetaFactory metaFactory;
     // Bound concurrent paper creation before borrowing connections needed by answer saves.
-    private final Semaphore openingSlots = new Semaphore(8, true);
+    private final Semaphore openingSlots = new Semaphore(MAX_CONCURRENT_OPENINGS, true);
 
-    public AttemptController(ExamService examService, IdempotencyService idempotencyService, MetaFactory metaFactory) {
-        this.examService = examService;
-        this.idempotencyService = idempotencyService;
+    public AttemptController(ExamAttemptService attempts, ExamPaperService papers, ExamResultService results,
+                             ExamOpeningService opening, MetaFactory metaFactory) {
+        this.attempts = attempts;
+        this.papers = papers;
+        this.results = results;
+        this.opening = opening;
         this.metaFactory = metaFactory;
     }
 
@@ -48,7 +53,7 @@ public class AttemptController {
         }
         openingSlots.acquire();
         try {
-            return ResponseEntity.ok(ApiResponse.ok(examService.startAttempt(id, idempotencyKey), metaFactory.build()));
+            return ResponseEntity.ok(ApiResponse.ok(opening.startAttempt(id, idempotencyKey), metaFactory.build()));
         } finally {
             openingSlots.release();
         }
@@ -56,12 +61,12 @@ public class AttemptController {
 
     @GetMapping("/attempts/{id}")
     public ApiResponse<Map<String, Object>> getAttempt(@PathVariable String id) {
-        return ApiResponse.ok(examService.getAttemptDetail(id), metaFactory.build());
+        return ApiResponse.ok(papers.getAttemptDetail(id), metaFactory.build());
     }
 
     @GetMapping("/attempts/{id}/paper")
     public ApiResponse<Map<String, Object>> getPaper(@PathVariable String id) {
-        return ApiResponse.ok(examService.getPaper(id), metaFactory.build());
+        return ApiResponse.ok(papers.getPaper(id), metaFactory.build());
     }
 
     @PutMapping("/attempts/{id}/answers/{itemId}")
@@ -70,7 +75,7 @@ public class AttemptController {
             @PathVariable String itemId,
             @Valid @RequestBody SaveAnswerRequest request
     ) {
-        return ApiResponse.ok(examService.saveAnswer(id, itemId, request), metaFactory.build());
+        return ApiResponse.ok(attempts.saveAnswer(id, itemId, request), metaFactory.build());
     }
 
     @PostMapping("/attempts/{id}/submit")
@@ -83,15 +88,12 @@ public class AttemptController {
             throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "交卷仅允许指定提交原因", 422);
         }
         String reason = body != null ? body.getOrDefault("reason", "manual") : "manual";
-        idempotencyService.execute(idempotencyKey, "exam:submit:" + id + ":" + SecurityUtils.getCurrentEmployeeId(), Object.class, () -> {
-            examService.submitAttempt(id, reason);
-            return Collections.emptyMap();
-        });
+        attempts.submitOnce(id, idempotencyKey, reason);
         return ApiResponse.ok(Collections.emptyMap(), metaFactory.build());
     }
 
     @GetMapping("/attempts/{id}/result")
     public ApiResponse<Map<String, Object>> getResult(@PathVariable String id) {
-        return ApiResponse.ok(examService.getAttemptResult(id), metaFactory.build());
+        return ApiResponse.ok(results.getAttemptResult(id), metaFactory.build());
     }
 }

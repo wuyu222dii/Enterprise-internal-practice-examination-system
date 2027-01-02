@@ -38,14 +38,23 @@ import java.util.List;
 @PreAuthorize("hasRole('ADMIN')")
 public class OrganizationController {
 
-    private final OrganizationService organizationService;
+    private final DepartmentService departmentService;
+    private final EmployeeService employeeService;
     private final EmployeeImportService employeeImportService;
+    private final CredentialDownloadService credentialDownloadService;
     private final MetaFactory metaFactory;
 
-    public OrganizationController(OrganizationService organizationService, EmployeeImportService employeeImportService,
-                                  MetaFactory metaFactory) {
-        this.organizationService = organizationService;
+    public OrganizationController(
+            DepartmentService departmentService,
+            EmployeeService employeeService,
+            EmployeeImportService employeeImportService,
+            CredentialDownloadService credentialDownloadService,
+            MetaFactory metaFactory
+    ) {
+        this.departmentService = departmentService;
+        this.employeeService = employeeService;
         this.employeeImportService = employeeImportService;
+        this.credentialDownloadService = credentialDownloadService;
         this.metaFactory = metaFactory;
     }
 
@@ -53,14 +62,14 @@ public class OrganizationController {
     public ApiResponse<List<DepartmentDto>> listDepartments(
             @RequestParam(defaultValue = "tree") String format
     ) {
-        return ApiResponse.ok(organizationService.listDepartments(format), metaFactory.build());
+        return ApiResponse.ok(departmentService.listDepartments(format), metaFactory.build());
     }
 
     @PostMapping("/departments")
     public ResponseEntity<ApiResponse<DepartmentDto>> createDepartment(
             @Valid @RequestBody CreateDepartmentRequest request
     ) {
-        DepartmentDto department = organizationService.createDepartment(request);
+        DepartmentDto department = departmentService.createDepartment(request);
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(ApiResponse.ok(department, metaFactory.build()));
     }
@@ -70,7 +79,7 @@ public class OrganizationController {
             @PathVariable String id,
             @RequestBody UpdateDepartmentRequest request
     ) {
-        organizationService.updateDepartment(id, request);
+        departmentService.updateDepartment(id, request);
         return ApiResponse.ok(Collections.emptyMap(), metaFactory.build());
     }
 
@@ -83,7 +92,7 @@ public class OrganizationController {
             @RequestParam(defaultValue = "20") int pageSize
     ) {
         return ApiResponse.ok(
-                organizationService.listEmployees(departmentId, status, keyword, page, pageSize),
+                employeeService.listEmployees(departmentId, status, keyword, page, pageSize),
                 metaFactory.build()
         );
     }
@@ -92,14 +101,14 @@ public class OrganizationController {
     public ResponseEntity<ApiResponse<CreateEmployeeResponse>> createEmployee(
             @Valid @RequestBody CreateEmployeeRequest request
     ) {
-        CreateEmployeeResponse response = organizationService.createEmployee(request);
+        CreateEmployeeResponse response = employeeService.createEmployee(request);
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(ApiResponse.ok(response, metaFactory.build()));
     }
 
     @GetMapping("/employees/{id}")
     public ApiResponse<EmployeeSummaryDto> getEmployee(@PathVariable String id) {
-        return ApiResponse.ok(organizationService.getEmployee(id), metaFactory.build());
+        return ApiResponse.ok(employeeService.getEmployee(id), metaFactory.build());
     }
 
     @PatchMapping("/employees/{id}")
@@ -107,18 +116,18 @@ public class OrganizationController {
             @PathVariable String id,
             @RequestBody UpdateEmployeeRequest request
     ) {
-        organizationService.updateEmployee(id, request);
+        employeeService.updateEmployee(id, request);
         return ApiResponse.ok(Collections.emptyMap(), metaFactory.build());
     }
 
     @PostMapping("/employees/{id}/reset-password")
     public ApiResponse<ResetPasswordResponse> resetEmployeePassword(@PathVariable String id) {
-        return ApiResponse.ok(organizationService.resetEmployeePassword(id), metaFactory.build());
+        return ApiResponse.ok(employeeService.resetEmployeePassword(id), metaFactory.build());
     }
 
     @PostMapping("/employees/{id}/mini-program/unbind")
     public ApiResponse<Object> assistUnbind(@PathVariable String id, @Valid @RequestBody AssistUnbindRequest request) {
-        organizationService.assistUnbind(id, request);
+        employeeService.assistUnbind(id, request);
         return ApiResponse.ok(Collections.emptyMap(), metaFactory.build());
     }
 
@@ -127,7 +136,7 @@ public class OrganizationController {
             @PathVariable String id,
             @Valid @RequestBody AdminGrantsRequest request
     ) {
-        organizationService.updateAdminGrants(id, request);
+        employeeService.updateAdminGrants(id, request);
         return ApiResponse.ok(Collections.emptyMap(), metaFactory.build());
     }
 
@@ -152,6 +161,13 @@ public class OrganizationController {
 
     @GetMapping("/employees/credential-batches/{id}/download")
     public void downloadCredentialBatch(@PathVariable String id, HttpServletResponse response) throws IOException {
-        organizationService.downloadCredentialBatch(id, response);
+        credentialDownloadService.downloadCredentialBatch(id, bytes -> {
+            response.setContentType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+            response.setHeader("Cache-Control", "no-store");
+            response.setHeader("Content-Disposition", "attachment; filename=\"credentials-" + id + ".xlsx\"");
+            response.setContentLength(bytes.length);
+            response.getOutputStream().write(bytes);
+            response.flushBuffer();
+        });
     }
 }

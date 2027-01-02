@@ -2,7 +2,7 @@ package com.examsystem;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.examsystem.modules.exam.ExamService;
+import com.examsystem.modules.exam.ExamAttemptService;
 import com.examsystem.modules.exam.entity.ExamAttempt;
 import com.examsystem.modules.exam.repository.ExamAttemptRepository;
 import org.junit.jupiter.api.Test;
@@ -39,7 +39,7 @@ class OutageIntegrationTest {
     private ExamAttemptRepository attemptRepository;
 
     @Autowired
-    private ExamService examService;
+    private ExamAttemptService attempts;
 
     @Test
     void detectPausesExamRejectsSaveThenConfirmExtendsOnce() throws Exception {
@@ -80,7 +80,7 @@ class OutageIntegrationTest {
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.error.code").value("ATT_EXAM_PAUSED"));
 
-        examService.autoSubmitAttempt(attemptId);
+        attempts.autoSubmitAttempt(attemptId);
         assertThat(attemptRepository.findById(attemptId).orElseThrow().getAttemptStatus())
                 .isEqualTo("inProgress");
 

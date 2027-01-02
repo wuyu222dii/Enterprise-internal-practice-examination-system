@@ -1,20 +1,18 @@
 package com.examsystem.modules.audit.repository;
 
 import com.examsystem.modules.audit.entity.AuditLog;
+import jakarta.persistence.QueryHint;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
-
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.jpa.repository.QueryHints;
-import jakarta.persistence.QueryHint;
 import org.springframework.data.repository.query.Param;
 
 import java.util.List;
 import java.util.stream.Stream;
 
 public interface AuditLogRepository extends JpaRepository<AuditLog, String> {
-    Page<AuditLog> findAllByOrderByOccurredAtDesc(Pageable pageable);
 
     String FILTERED = """
             SELECT a FROM AuditLog a

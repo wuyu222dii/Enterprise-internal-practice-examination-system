@@ -1,6 +1,6 @@
 package com.examsystem;
 
-import com.examsystem.modules.exam.ExamService;
+import com.examsystem.modules.exam.ExamAttemptService;
 import com.examsystem.modules.exam.entity.Exam;
 import com.examsystem.modules.exam.entity.ExamAttempt;
 import com.examsystem.modules.exam.repository.ExamAttemptRepository;
@@ -43,7 +43,7 @@ class ObservationWindowIntegrationTest {
     private ExamRepository examRepository;
 
     @Autowired
-    private ExamService examService;
+    private ExamAttemptService attempts;
 
     @Autowired
     private com.examsystem.modules.exam.ExamLifecycleSupport lifecycle;
@@ -93,14 +93,14 @@ class ObservationWindowIntegrationTest {
                 .andExpect(jsonPath("$.data.inObservation").value(true))
                 .andExpect(jsonPath("$.data.timing.remainingSeconds").value(0));
 
-        examService.autoSubmitAttempt(attemptId);
+        attempts.autoSubmitAttempt(attemptId);
         assertThat(attemptRepository.findById(attemptId).orElseThrow().getAttemptStatus())
                 .isEqualTo("inProgress");
 
         attempt = attemptRepository.findById(attemptId).orElseThrow();
         attempt.setExpiresAt(now.minusSeconds(25));
         attemptRepository.save(attempt);
-        examService.autoSubmitAttempt(attemptId);
+        attempts.autoSubmitAttempt(attemptId);
         assertThat(attemptRepository.findById(attemptId).orElseThrow().getAttemptStatus())
                 .isEqualTo("completed");
         assertThat(attemptRepository.findById(attemptId).orElseThrow().getSubmitReason())
@@ -133,13 +133,13 @@ class ObservationWindowIntegrationTest {
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.error.code").value("ATT_WINDOW_CLOSED"));
 
-        examService.advanceExamLifecycles();
+        attempts.advanceExamLifecycles();
         assertThat(examRepository.findById(examId).orElseThrow().getLifecycle()).isEqualTo("openForAttempt");
 
         exam = examRepository.findById(examId).orElseThrow();
         exam.setStopAttemptAt(Instant.now().minusSeconds(25));
         examRepository.save(exam);
-        examService.advanceExamLifecycles();
+        attempts.advanceExamLifecycles();
         assertThat(examRepository.findById(examId).orElseThrow().getLifecycle()).isEqualTo("ended");
 
         mockMvc.perform(get("/exams/" + examId)

@@ -2,6 +2,7 @@ package com.examsystem.common;
 
 import com.examsystem.common.entity.IdempotencyRecord;
 import com.examsystem.common.repository.IdempotencyRecordRepository;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -52,7 +53,7 @@ public class IdempotencyService {
     private <T> T deserialize(String json, Class<T> type) {
         try {
             return objectMapper.readValue(json, type);
-        } catch (Exception e) {
+        } catch (JsonProcessingException e) {
             throw new IllegalStateException("Failed to deserialize idempotency response", e);
         }
     }

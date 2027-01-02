@@ -2,8 +2,13 @@ package com.examsystem.modules.exam.entity;
 
 import com.examsystem.common.JsonColumn;
 import com.examsystem.common.protection.ProtectedColumn;
-import jakarta.persistence.*;
+import jakarta.persistence.Column;
+import jakarta.persistence.Convert;
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
 import org.hibernate.annotations.CreationTimestamp;
+
 import java.math.BigDecimal;
 import java.time.Instant;
 

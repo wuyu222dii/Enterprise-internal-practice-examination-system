@@ -134,7 +134,9 @@ public class EmployeeImportService {
             String expected = idempotency.find(previewToken, "employee-preview:" + scope, String.class)
                     .orElseThrow(EmployeeImportService::stalePreview);
             CheckedImport checked = validate(bytes);
-            if (!expected.equals(checked.fingerprint())) throw stalePreview();
+            if (!expected.equals(checked.fingerprint())) {
+                throw stalePreview();
+            }
             return createEmployees(checked);
         });
     }
@@ -173,9 +175,9 @@ public class EmployeeImportService {
         List<PendingEmployee> rows = new ArrayList<>();
         Set<String> seenEmployeeNos = new HashSet<>();
         Set<String> seenPhoneIndexes = new HashSet<>();
-        for (Object[] identifiers : employeeRepository.findAllIdentifiers()) {
-            seenEmployeeNos.add((String) identifiers[0]);
-            String phoneIndex = (String) identifiers[1];
+        for (EmployeeRepository.Identifiers identifiers : employeeRepository.findAllIdentifiers()) {
+            seenEmployeeNos.add(identifiers.getEmployeeNo());
+            String phoneIndex = identifiers.getPhoneLookup();
             if (phoneIndex != null && !phoneIndex.isBlank()) {
                 seenPhoneIndexes.add(phoneIndex);
             }
@@ -193,11 +195,15 @@ public class EmployeeImportService {
             }
 
             for (Row row : sheet) {
-                if (row.getRowNum() == 0) continue;
+                if (row.getRowNum() == 0) {
+                    continue;
+                }
                 if (hasExtraValues(row)) {
                     throw BusinessException.of(ErrorCode.VALIDATION_ERROR, "员工模板只允许填写四列", 422);
                 }
-                if (isEmptyRow(row)) continue;
+                if (isEmptyRow(row)) {
+                    continue;
+                }
                 int rowNum = row.getRowNum() + 1;
                 String employeeNo = cellValue(row, 0);
                 String displayName = cellValue(row, 1);
@@ -247,18 +253,8 @@ public class EmployeeImportService {
         List<Employee> newEmployees = new ArrayList<>();
         for (PendingEmployee row : checked.rows) {
             String tempPassword = generateTemporaryPassword();
-            Employee employee = new Employee();
-            employee.setId(IdGenerator.newId("emp"));
-            employee.setEmployeeNo(row.employeeNo);
-            employee.setDisplayName(row.displayName);
-            employee.setDepartmentId(row.departmentId);
-            employee.setPhone(row.phone);
-            employee.setPasswordHash(passwordEncoder.encode(tempPassword));
-            employee.setStatus("active");
-            employee.setAdmin(false);
-            employee.setHasOutageDisposition(false);
-            employee.setMustChangePassword(true);
-            employee.setFailedLoginCount(0);
+            Employee employee = Employee.onboard(row.employeeNo(), row.displayName(), row.departmentId(),
+                    row.phone(), passwordEncoder.encode(tempPassword));
             newEmployees.add(employee);
             created.add(new CredentialRow(row.employeeNo, row.displayName, tempPassword));
         }
@@ -338,10 +334,14 @@ public class EmployeeImportService {
 
     private boolean hasExtraValues(Row row) {
         // Some Excel editors retain formatting on empty cells beyond the template.
-        if (row.getLastCellNum() <= HEADERS.length) return false;
+        if (row.getLastCellNum() <= HEADERS.length) {
+            return false;
+        }
         for (var cell : row) {
             int index = cell.getColumnIndex();
-            if (index >= HEADERS.length && !cellValue(row, index).isBlank()) return true;
+            if (index >= HEADERS.length && !cellValue(row, index).isBlank()) {
+                return true;
+            }
         }
         return false;
     }

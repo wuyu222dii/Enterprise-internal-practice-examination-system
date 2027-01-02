@@ -1,13 +1,24 @@
 package com.examsystem.modules.practice.entity;
 
-import jakarta.persistence.*;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+
 @Entity
 @Table(name = "practice_session_items")
 public class PracticeSessionItem {
-    @Id private String id;
-    @Column(name = "practice_session_id", nullable = false, length = 32) private String practiceSessionId;
-    @Column(name = "item_order", nullable = false) private int itemOrder;
-    @Column(name = "question_version_id", nullable = false, length = 32) private String questionVersionId;
+    @Id
+    private String id;
+
+    @Column(name = "practice_session_id", nullable = false, length = 32)
+    private String practiceSessionId;
+
+    @Column(name = "item_order", nullable = false)
+    private int itemOrder;
+
+    @Column(name = "question_version_id", nullable = false, length = 32)
+    private String questionVersionId;
 
     public String getId() { return id; }
     public void setId(String id) { this.id = id; }

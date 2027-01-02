@@ -3,11 +3,18 @@ package com.examsystem.modules.question;
 import com.examsystem.common.ApiResponse;
 import com.examsystem.common.MetaFactory;
 import com.examsystem.common.PageDto;
+import com.examsystem.modules.question.dto.CategoryDto;
 import com.examsystem.modules.question.dto.CopyQuestionRequest;
 import com.examsystem.modules.question.dto.CreateQuestionBankRequest;
 import com.examsystem.modules.question.dto.CreateQuestionRequest;
+import com.examsystem.modules.question.dto.KnowledgePointDto;
+import com.examsystem.modules.question.dto.QuestionBankDto;
+import com.examsystem.modules.question.dto.QuestionDto;
+import com.examsystem.modules.question.dto.QuestionVersionDto;
 import com.examsystem.modules.question.dto.QuestionVersionInput;
+import com.examsystem.modules.question.dto.TaxonomyNameRequest;
 import com.examsystem.modules.question.dto.UpdateQuestionBankRequest;
+import com.examsystem.modules.question.dto.UpdateQuestionRequest;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -22,83 +29,91 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.util.Collections;
 import java.util.List;
-import java.util.Map;
 
 @RestController
 @PreAuthorize("hasRole('ADMIN')")
 public class QuestionController {
 
     private final QuestionService questionService;
+    private final QuestionVersionService versions;
+    private final QuestionBankService banks;
     private final MetaFactory metaFactory;
 
-    public QuestionController(QuestionService questionService, MetaFactory metaFactory) {
+    public QuestionController(
+            QuestionService questionService,
+            QuestionVersionService versions,
+            QuestionBankService banks,
+            MetaFactory metaFactory
+    ) {
         this.questionService = questionService;
+        this.versions = versions;
+        this.banks = banks;
         this.metaFactory = metaFactory;
     }
 
     @GetMapping("/question-banks")
-    public ApiResponse<List<Map<String, Object>>> listBanks() {
-        return ApiResponse.ok(questionService.listBanks(), metaFactory.build());
+    public ApiResponse<List<QuestionBankDto>> listBanks() {
+        return ApiResponse.ok(banks.listBanks(), metaFactory.build());
     }
 
     @PostMapping("/question-banks")
-    public ResponseEntity<ApiResponse<Map<String, Object>>> createBank(
+    public ResponseEntity<ApiResponse<QuestionBankDto>> createBank(
             @Valid @RequestBody CreateQuestionBankRequest request
     ) {
         return ResponseEntity.status(HttpStatus.CREATED)
-                .body(ApiResponse.ok(questionService.createBank(request), metaFactory.build()));
+                .body(ApiResponse.ok(banks.createBank(request), metaFactory.build()));
     }
 
     @PatchMapping("/question-banks/{id}")
-    public ApiResponse<Map<String, Object>> updateBank(
+    public ApiResponse<QuestionBankDto> updateBank(
             @PathVariable String id,
             @RequestBody UpdateQuestionBankRequest request
     ) {
-        return ApiResponse.ok(questionService.updateBank(id, request), metaFactory.build());
+        return ApiResponse.ok(banks.updateBank(id, request), metaFactory.build());
     }
 
     @GetMapping("/question-banks/{bankId}/categories")
-    public ApiResponse<List<Map<String, Object>>> listCategories(@PathVariable String bankId) {
-        return ApiResponse.ok(questionService.listCategories(bankId), metaFactory.build());
+    public ApiResponse<List<CategoryDto>> listCategories(@PathVariable String bankId) {
+        return ApiResponse.ok(banks.listCategories(bankId), metaFactory.build());
     }
 
     @PostMapping("/question-banks/{bankId}/categories")
-    public ResponseEntity<ApiResponse<Map<String, Object>>> createCategory(
+    public ResponseEntity<ApiResponse<CategoryDto>> createCategory(
             @PathVariable String bankId,
-            @RequestBody Map<String, String> body
+            @RequestBody TaxonomyNameRequest body
     ) {
         return ResponseEntity.status(HttpStatus.CREATED)
-                .body(ApiResponse.ok(questionService.createCategory(bankId, body.get("name")), metaFactory.build()));
+                .body(ApiResponse.ok(banks.createCategory(bankId, body.name()), metaFactory.build()));
     }
 
     @PatchMapping("/categories/{id}")
-    public ApiResponse<Object> updateCategory(@PathVariable String id, @RequestBody Map<String, String> body) {
-        questionService.updateCategory(id, body.get("name"));
+    public ApiResponse<Object> updateCategory(@PathVariable String id, @RequestBody TaxonomyNameRequest body) {
+        banks.updateCategory(id, body.name());
         return ApiResponse.ok(Collections.emptyMap(), metaFactory.build());
     }
 
     @GetMapping("/categories/{categoryId}/knowledge-points")
-    public ApiResponse<List<Map<String, Object>>> listKnowledgePoints(@PathVariable String categoryId) {
-        return ApiResponse.ok(questionService.listKnowledgePoints(categoryId), metaFactory.build());
+    public ApiResponse<List<KnowledgePointDto>> listKnowledgePoints(@PathVariable String categoryId) {
+        return ApiResponse.ok(banks.listKnowledgePoints(categoryId), metaFactory.build());
     }
 
     @PostMapping("/categories/{categoryId}/knowledge-points")
-    public ResponseEntity<ApiResponse<Map<String, Object>>> createKnowledgePoint(
+    public ResponseEntity<ApiResponse<KnowledgePointDto>> createKnowledgePoint(
             @PathVariable String categoryId,
-            @RequestBody Map<String, String> body
+            @RequestBody TaxonomyNameRequest body
     ) {
         return ResponseEntity.status(HttpStatus.CREATED)
-                .body(ApiResponse.ok(questionService.createKnowledgePoint(categoryId, body.get("name")), metaFactory.build()));
+                .body(ApiResponse.ok(banks.createKnowledgePoint(categoryId, body.name()), metaFactory.build()));
     }
 
     @PatchMapping("/knowledge-points/{id}")
-    public ApiResponse<Object> updateKnowledgePoint(@PathVariable String id, @RequestBody Map<String, String> body) {
-        questionService.updateKnowledgePoint(id, body.get("name"));
+    public ApiResponse<Object> updateKnowledgePoint(@PathVariable String id, @RequestBody TaxonomyNameRequest body) {
+        banks.updateKnowledgePoint(id, body.name());
         return ApiResponse.ok(Collections.emptyMap(), metaFactory.build());
     }
 
     @GetMapping("/question-banks/{bankId}/questions")
-    public ApiResponse<PageDto<Map<String, Object>>> listQuestions(
+    public ApiResponse<PageDto<QuestionDto>> listQuestions(
             @PathVariable String bankId,
             @RequestParam(required = false) String keyword,
             @RequestParam(required = false) String categoryId,
@@ -109,52 +124,50 @@ public class QuestionController {
     }
 
     @PostMapping("/question-banks/{bankId}/questions")
-    public ResponseEntity<ApiResponse<Map<String, Object>>> createQuestion(
+    public ResponseEntity<ApiResponse<QuestionDto>> createQuestion(
             @PathVariable String bankId,
             @Valid @RequestBody CreateQuestionRequest request
     ) {
         return ResponseEntity.status(HttpStatus.CREATED)
-                .body(ApiResponse.ok(questionService.createQuestion(bankId, request), metaFactory.build()));
+                .body(ApiResponse.ok(versions.createQuestion(bankId, request), metaFactory.build()));
     }
 
     @GetMapping("/questions/{id}")
-    public ApiResponse<Map<String, Object>> getQuestion(@PathVariable String id) {
+    public ApiResponse<QuestionDto> getQuestion(@PathVariable String id) {
         return ApiResponse.ok(questionService.getQuestion(id), metaFactory.build());
     }
 
     @PatchMapping("/questions/{id}")
-    public ApiResponse<Object> updateQuestion(@PathVariable String id, @RequestBody Map<String, String> body) {
-        questionService.updateQuestion(id, body.get("status"), body.get("categoryId"),
-                body.containsKey("knowledgePointId") ? java.util.Objects.toString(body.get("knowledgePointId"), "") : null,
-                body.get("baseVersionId"));
+    public ApiResponse<Object> updateQuestion(@PathVariable String id, @RequestBody UpdateQuestionRequest request) {
+        versions.updateQuestion(id, request);
         return ApiResponse.ok(Collections.emptyMap(), metaFactory.build());
     }
 
     @PostMapping("/questions/{id}/copy")
-    public ResponseEntity<ApiResponse<Map<String, Object>>> copyQuestion(
+    public ResponseEntity<ApiResponse<QuestionDto>> copyQuestion(
             @PathVariable String id,
             @Valid @RequestBody CopyQuestionRequest request
     ) {
         return ResponseEntity.status(HttpStatus.CREATED)
-                .body(ApiResponse.ok(questionService.copyQuestion(id, request), metaFactory.build()));
+                .body(ApiResponse.ok(versions.copyQuestion(id, request), metaFactory.build()));
     }
 
     @GetMapping("/questions/{id}/versions")
-    public ApiResponse<List<Map<String, Object>>> listVersions(@PathVariable String id) {
+    public ApiResponse<List<QuestionVersionDto>> listVersions(@PathVariable String id) {
         return ApiResponse.ok(questionService.listVersions(id), metaFactory.build());
     }
 
     @PostMapping("/questions/{id}/versions")
-    public ResponseEntity<ApiResponse<Map<String, Object>>> createVersion(
+    public ResponseEntity<ApiResponse<QuestionVersionDto>> createVersion(
             @PathVariable String id,
             @Valid @RequestBody QuestionVersionInput input
     ) {
         return ResponseEntity.status(HttpStatus.CREATED)
-                .body(ApiResponse.ok(questionService.createVersion(id, input), metaFactory.build()));
+                .body(ApiResponse.ok(versions.createVersion(id, input), metaFactory.build()));
     }
 
     @GetMapping("/question-versions/{versionId}")
-    public ApiResponse<Map<String, Object>> getVersion(@PathVariable String versionId) {
+    public ApiResponse<QuestionVersionDto> getVersion(@PathVariable String versionId) {
         return ApiResponse.ok(questionService.getVersion(versionId), metaFactory.build());
     }
 }

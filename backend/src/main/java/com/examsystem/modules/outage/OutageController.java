@@ -3,6 +3,8 @@ package com.examsystem.modules.outage;
 import com.examsystem.common.ApiResponse;
 import com.examsystem.common.MetaFactory;
 import com.examsystem.common.PageDto;
+import com.examsystem.modules.outage.dto.OutageDetection;
+import com.fasterxml.jackson.annotation.JsonCreator;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -30,15 +32,31 @@ public class OutageController {
         this.metaFactory = metaFactory;
     }
 
-    public record Detection(List<String> affectedExamIds, Instant candidateStartedAt, String reason) {}
+    public record Detection(List<String> affectedExamIds, Instant candidateStartedAt, String reason) {
+    }
+
+    public record Confirmation(String confirmationNote) {
+        @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
+        public static Confirmation from(Map<String, String> body) {
+            return new Confirmation(body.get("confirmationNote"));
+        }
+    }
+
+    public record Rejection(String rejectReason) {
+        @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
+        public static Rejection from(Map<String, String> body) {
+            return new Rejection(body.get("rejectReason"));
+        }
+    }
 
     @PostMapping({"", "/detect"})
-    public ApiResponse<Map<String, Object>> detect(@RequestBody Detection body) {
-        return ApiResponse.ok(outageService.inject(body.affectedExamIds(), body.candidateStartedAt(), body.reason()), metaFactory.build());
+    public ApiResponse<OutageDetection> detect(@RequestBody Detection body) {
+        var result = outageService.inject(body.affectedExamIds(), body.candidateStartedAt(), body.reason());
+        return ApiResponse.ok(result, metaFactory.build());
     }
 
     @GetMapping
-    public ApiResponse<PageDto<Map<String, Object>>> listEvents(
+    public ApiResponse<PageDto<OutageDetection.Event>> listEvents(
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "20") int pageSize
     ) {
@@ -46,7 +64,7 @@ public class OutageController {
     }
 
     @GetMapping("/{id}")
-    public ApiResponse<Map<String, Object>> getEvent(@PathVariable String id) {
+    public ApiResponse<OutageDetection.Event> getEvent(@PathVariable String id) {
         return ApiResponse.ok(outageService.getEvent(id), metaFactory.build());
     }
 
@@ -54,9 +72,9 @@ public class OutageController {
     public ApiResponse<Object> confirmProposal(
             @PathVariable String id,
             @PathVariable int version,
-            @RequestBody(required = false) Map<String, String> body
+            @RequestBody(required = false) Confirmation body
     ) {
-        String note = body != null ? body.get("confirmationNote") : null;
+        String note = body != null ? body.confirmationNote() : null;
         outageService.confirmProposal(id, version, note);
         return ApiResponse.ok(Collections.emptyMap(), metaFactory.build());
     }
@@ -65,9 +83,9 @@ public class OutageController {
     public ApiResponse<Object> rejectProposal(
             @PathVariable String id,
             @PathVariable int version,
-            @RequestBody Map<String, String> body
+            @RequestBody Rejection body
     ) {
-        outageService.rejectProposal(id, version, body.get("rejectReason"));
+        outageService.rejectProposal(id, version, body.rejectReason());
         return ApiResponse.ok(Collections.emptyMap(), metaFactory.build());
     }
 }

@@ -82,33 +82,33 @@ public class ExamLifecycleSupport {
 
     public String resolveLifecycle(Exam exam, Instant now) {
         String stored = exam.getLifecycle();
-        if ("draft".equals(stored) || "cancelled".equals(stored)) {
+        if (Exam.DRAFT.equals(stored) || Exam.CANCELLED.equals(stored)) {
             return stored;
         }
-        if ("ended".equals(stored) && exam.getStopAttemptAt() == null) {
-            return "ended";
+        if (Exam.ENDED.equals(stored) && exam.getStopAttemptAt() == null) {
+            return Exam.ENDED;
         }
         if (exam.getOpenStartAt() != null && now.isBefore(exam.getOpenStartAt())) {
             return "notStarted";
         }
         if (exam.getStopAttemptAt() != null && !now.isBefore(exam.getStopAttemptAt())) {
-            return wrappingBlockReason(exam, now) == null ? "ended" : "closing";
+            return wrappingBlockReason(exam, now) == null ? Exam.ENDED : "closing";
         }
-        return "openForAttempt";
+        return Exam.OPEN_FOR_ATTEMPT;
     }
 
     public String wrappingBlockReason(Exam exam, Instant now) {
         if (exam.getStopAttemptAt() == null || now.isBefore(exam.getStopAttemptAt())) {
             return null;
         }
-        if ("paused".equals(exam.getRunStatus())) {
+        if (Exam.PAUSED.equals(exam.getRunStatus())) {
             return BLOCK_PAUSED;
         }
         if (hasPendingOutage(exam.getId())) {
             return BLOCK_PENDING_OUTAGE;
         }
-        long inFlight = attemptRepository.countByExamIdAndAttemptStatus(exam.getId(), "inProgress")
-                + attemptRepository.countByExamIdAndAttemptStatus(exam.getId(), "submitting");
+        long inFlight = attemptRepository.countByExamIdAndAttemptStatus(exam.getId(), ExamAttempt.IN_PROGRESS)
+                + attemptRepository.countByExamIdAndAttemptStatus(exam.getId(), ExamAttempt.SUBMITTING);
         if (inFlight > 0) {
             return BLOCK_IN_PROGRESS;
         }
@@ -145,8 +145,8 @@ public class ExamLifecycleSupport {
 
     public String resultState(Exam exam, Instant now) {
         String lifecycle = resolveLifecycle(exam, now);
-        if ("cancelled".equals(lifecycle)) {
-            return "cancelled";
+        if (Exam.CANCELLED.equals(lifecycle)) {
+            return Exam.CANCELLED;
         }
         if (exam.isResultLocked()) {
             return "locked";

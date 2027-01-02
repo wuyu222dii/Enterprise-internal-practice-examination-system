@@ -2,12 +2,20 @@ package com.examsystem.modules.exam.entity;
 
 import com.examsystem.common.JsonColumn;
 import com.examsystem.common.protection.ProtectedColumn;
-import jakarta.persistence.*;
+import jakarta.persistence.Column;
+import jakarta.persistence.Convert;
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+
 import java.time.Instant;
 
 @Entity
 @Table(name = "exam_answers")
 public class ExamAnswer {
+
+    public static final String SAVED = "saved";
+
     @Id private String id;
     @Column(name = "exam_attempt_id", nullable = false, length = 32) private String examAttemptId;
     @Column(name = "paper_item_id", nullable = false, length = 32) private String paperItemId;

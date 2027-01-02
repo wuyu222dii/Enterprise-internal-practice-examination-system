@@ -1,5 +1,7 @@
 package com.examsystem.modules.organization.entity;
 
+import com.examsystem.common.IdGenerator;
+import com.examsystem.common.LogSanitizer;
 import com.examsystem.common.protection.ProtectedColumn;
 import jakarta.persistence.Column;
 import jakarta.persistence.Convert;
@@ -11,6 +13,7 @@ import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.UpdateTimestamp;
 
 import java.time.Instant;
+import java.util.Objects;
 
 @Entity
 @Table(name = "employees")
@@ -61,8 +64,6 @@ public class Employee {
     @Column(name = "wechat_revision", nullable = false)
     private long wechatRevision;
 
-    public long getWechatRevision() { return wechatRevision; }
-
     @Column(name = "failed_login_count", nullable = false)
     private int failedLoginCount;
 
@@ -79,6 +80,19 @@ public class Employee {
     @UpdateTimestamp
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
+
+    public static Employee onboard(
+            String employeeNo, String displayName, String departmentId, String phone, String passwordHash
+    ) {
+        Employee employee = new Employee();
+        employee.id = IdGenerator.newId("emp");
+        employee.employeeNo = employeeNo;
+        employee.displayName = displayName;
+        employee.departmentId = departmentId;
+        employee.phone = phone;
+        employee.passwordHash = passwordHash;
+        return employee;
+    }
 
     public String getId() {
         return id;
@@ -116,6 +130,14 @@ public class Employee {
         return phone;
     }
 
+    public String maskedPhone() {
+        return phone == null || phone.length() < 7 ? null : LogSanitizer.maskPhone(phone);
+    }
+
+    public boolean hasWechatBinding() {
+        return miniProgramOpenId != null && !miniProgramOpenId.isBlank();
+    }
+
     public void setPhone(String phone) {
         this.phone = phone;
     }
@@ -133,7 +155,9 @@ public class Employee {
     }
 
     public void setStatus(String status) {
-        if ("active".equals(this.status) && !"active".equals(status)) wechatRevision++;
+        if ("active".equals(this.status) && !"active".equals(status)) {
+            wechatRevision++;
+        }
         this.status = status;
     }
 
@@ -161,12 +185,18 @@ public class Employee {
         this.mustChangePassword = mustChangePassword;
     }
 
+    public long getWechatRevision() {
+        return wechatRevision;
+    }
+
     public String getMiniProgramOpenId() {
         return miniProgramOpenId;
     }
 
     public void setMiniProgramOpenId(String miniProgramOpenId) {
-        if (!java.util.Objects.equals(this.miniProgramOpenId, miniProgramOpenId)) wechatRevision++;
+        if (!Objects.equals(this.miniProgramOpenId, miniProgramOpenId)) {
+            wechatRevision++;
+        }
         this.miniProgramOpenId = miniProgramOpenId;
     }
 

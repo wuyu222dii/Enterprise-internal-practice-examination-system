@@ -10,17 +10,17 @@ import java.util.List;
 @Component
 public class MockSubmitScheduler {
 
-    private static final Logger log = LoggerFactory.getLogger(MockSubmitScheduler.class);
+    private static final Logger LOGGER = LoggerFactory.getLogger(MockSubmitScheduler.class);
 
-    private final MockService mockService;
+    private final MockSubmissionService submissions;
 
-    public MockSubmitScheduler(MockService mockService) {
-        this.mockService = mockService;
+    public MockSubmitScheduler(MockSubmissionService submissions) {
+        this.submissions = submissions;
     }
 
     @Scheduled(fixedDelayString = "${exam.scheduler.auto-submit-ms:60000}")
     public void autoSubmitExpiredAttempts() {
-        List<String> attemptIds = mockService.findExpiredAttemptIds();
+        List<String> attemptIds = submissions.findExpiredAttemptIds();
         if (attemptIds.isEmpty()) {
             return;
         }
@@ -28,12 +28,12 @@ public class MockSubmitScheduler {
         int submitted = 0;
         for (String attemptId : attemptIds) {
             try {
-                mockService.autoSubmitAttempt(attemptId);
+                submissions.autoSubmitAttempt(attemptId);
                 submitted++;
             } catch (Exception e) {
-                log.warn("Auto submit failed for mock attempt {}", attemptId, e);
+                LOGGER.warn("Auto submit failed for mock attempt {}, type={}", attemptId, e.getClass().getSimpleName());
             }
         }
-        log.info("Auto submitted {} of {} expired mock attempts", submitted, attemptIds.size());
+        LOGGER.info("Auto submitted {} of {} expired mock attempts", submitted, attemptIds.size());
     }
 }

@@ -86,7 +86,40 @@ mvn -Dtest=AuthIntegrationTest,SecurityIntegrationTest,OrganizationIntegrationTe
 
 - `security/` 与 `modules/auth/` 负责入口、会话、改密、微信和短信。
 - `modules/organization/`、`modules/question/`、`modules/importjob/` 负责人员、题库和导入。
-- `modules/practice/`、`modules/mock/`、`modules/exam/`、`modules/scoring/` 与 `modules/report/` 负责学习、考试、评分和报表。
+- `modules/practice/`、`modules/mock/`、`modules/learning/` 负责练习、模拟、学习报告和统计。
+- `modules/exam/`、`modules/scoring/`、`modules/reminder/` 与 `modules/report/` 负责考试、评分、提醒和报表。
 - `modules/outage/`、`modules/audit/` 和 `modules/retention/` 负责故障、审计和保留策略。
 
 以上 Java 包均位于 `src/main/java/com/examsystem/`。[迁移脚本](./src/main/resources/db/migration/)和[数据库设计](../docs/05-数据库设计/)分别记录实际升级步骤与表结构。
+
+## 后端开发约定
+
+项目沿用 Java 17 和 Spring Boot 模块化单体。代码审查参考[阿里巴巴 Java 开发手册](https://github.com/alibaba/p3c)、[Spring Boot 代码组织](https://docs.spring.io/spring-boot/3.3/reference/using/structuring-your-code.html)和 [Spring 声明式事务](https://docs.spring.io/spring-framework/reference/data-access/transaction/declarative/annotations.html)。以下是本项目采用的具体约定。
+
+| 修改内容 | 实现位置与审查重点 |
+| --- | --- |
+| HTTP 接口 | 控制器负责映射、参数校验和返回值。复用 `ApiResponse`、`MetaFactory` 和全局异常处理器。固定字段用 `dto/` 中的请求或响应类型。校对路由、权限、状态码、错误码、文件名和字段是否出现。 |
+| 业务规则 | 按业务动作拆分服务，使用构造器注入。单一实现直接使用具体类。跨模块优先调用明确的业务方法或批量查询，避免把整个服务传入公共工具。 |
+| 数据访问 | 实体放在 `entity/`，查询与锁交给仓储。复杂查询可用专用读写类。已分配主键的大批新记录可用 `EntityManager.persist`，避免对每行先查后写。题目版本一次批量读取。 |
+| 命名与布局 | 四空格缩进、显式导入。类名用大驼峰，方法及变量用小驼峰，常量用大写下划线。只在有调用需求时扩大可见性。注释解释锁顺序、兼容和回滚约束。 |
+| 异常和日志 | 预期拒绝用 `BusinessException` 和 `ErrorCode`。保留 403、409、410、422 的区别。用请求标识和业务对象编号定位问题，审计详情统一脱敏。禁止输出密码、验证码、令牌、完整手机号及答案正文。 |
+| 入口与配置 | `AuthenticationPolicy` 校验入口，`TokenAuthenticationFilter` 区分会话用途，服务再校验角色与归属。密钥经运行环境提供。沿用原端口、配置覆盖方式和 Flyway 迁移链。 |
+
+### 兼容例外
+
+- 考试向导局部更新、冻结快照、逐题披露和审计详情有动态字段。保留映射，在对应模块集中解析。旧字段缺失、显式 `null` 和 `false` 含义不同。例如员工复盘依赖明确的 `canStartNewAttempt=false`。
+- 对已有的字符串映射请求，改用 DTO 时要保留反序列化边界。可参考 `CancelExamRequest`。数据库中的状态原值保持不变，例如正式考试的 `inProgress` 和模拟考试的 `in_progress` 分开定义。
+- 静态入口与项目脚本都依赖既有路由。两份 OpenAPI、实际映射和三个客户端一起核对，保留 `POST /admin/outage-events` 兼容入口。
+
+### 事务与并发
+
+| 场景 | 必须保持的行为 |
+| --- | --- |
+| 发布 | `ExamPublicationService` 锁定考试和组织，重新校验预检标识。`ExamSnapshotWriter` 在同一事务保存版本、候选题和名单。 |
+| 开卷 | `AttemptController` 在事务外获取 8 个公平并发名额之一。`ExamOpeningService` 先锁定员工名单行，再检查幂等键与在途卷。新卷写入先刷新，再写共享审计。 |
+| 保存和交卷 | `ExamAttemptService` 使用同一答卷锁。同版本同答案返回原确认，冲突返回 409。定时交卷经 Spring 代理逐卷开启独立事务。评分异常回滚后由 `ExamAttentionService` 单独记账。 |
+| 复盘与导出 | 首次披露要写入时间和审计，保留写事务。导出任务提交后才启动异步生成，下载时重新核对取消和锁定状态。 |
+| 导入 | 员工确认绑定原文件与预览标识。导题的 `StalePreview` 允许保存需重新校验的状态，其他写入异常须整批回滚。 |
+| 健康探测 | `CoreFlowCheck` 在 5 秒事务内走真实开卷、保存、交卷调用，最终整体回滚并收回临时会话。勿在这些调用中另开独立提交事务。 |
+
+修改这些路径时优先选用既有回归用例。最近的[后端重构验收](../docs/06-测试验收/后端重构验收.md)记录了命令、旧数据复测、并发样本和回退方法。

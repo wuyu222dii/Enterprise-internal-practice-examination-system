@@ -1,16 +1,29 @@
 package com.examsystem.modules.mock.entity;
 
-import jakarta.persistence.*;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+
 import java.math.BigDecimal;
 
 @Entity
 @Table(name = "mock_paper_items")
 public class MockPaperItem {
-    @Id private String id;
-    @Column(name = "mock_attempt_id", nullable = false, length = 32) private String mockAttemptId;
-    @Column(name = "item_order", nullable = false) private int itemOrder;
-    @Column(name = "question_version_id", nullable = false, length = 32) private String questionVersionId;
-    @Column(nullable = false) private BigDecimal score;
+    @Id
+    private String id;
+
+    @Column(name = "mock_attempt_id", nullable = false, length = 32)
+    private String mockAttemptId;
+
+    @Column(name = "item_order", nullable = false)
+    private int itemOrder;
+
+    @Column(name = "question_version_id", nullable = false, length = 32)
+    private String questionVersionId;
+
+    @Column(nullable = false)
+    private BigDecimal score;
 
     public String getId() { return id; }
     public void setId(String id) { this.id = id; }

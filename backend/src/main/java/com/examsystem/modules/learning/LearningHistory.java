@@ -3,6 +3,8 @@ package com.examsystem.modules.learning;
 import com.examsystem.common.JsonHelper;
 import com.examsystem.common.protection.FieldCipher;
 import com.examsystem.common.protection.ProtectedColumn;
+import com.examsystem.modules.learning.dto.PersonalLearningReport.Review;
+import com.examsystem.modules.learning.dto.PersonalLearningReport.Score;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.stereotype.Repository;
@@ -11,13 +13,17 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 
 /** Only scored mocks and submitted practice answers. No formal exam data or answer text leaves this reader. */
 @Repository
 class LearningHistory {
+    private static final int FETCH_SIZE = 500;
+
     private final JdbcTemplate jdbc;
     private final ProtectedColumn.MockDetail detail;
     private final ProtectedColumn.Mock answers;
@@ -38,7 +44,34 @@ class LearningHistory {
 
     private static Topic topic(ResultSet rs) throws SQLException {
         return new Topic(rs.getString("question_bank_id"), rs.getString("name"),
-                rs.getString("category_id_snapshot"), rs.getString("knowledge_point_id_snapshot"), rs.getString("topic"));
+                rs.getString("category_id_snapshot"), rs.getString("knowledge_point_id_snapshot"),
+                rs.getString("topic"));
+    }
+
+    List<Score> recentScores(String employeeId, ZoneId zone) {
+        return jdbc.query("""
+                select b.name, r.created_at, r.total_score, r.max_score
+                from mock_results r join mock_attempts m on m.id = r.mock_attempt_id
+                join question_banks b on b.id = m.question_bank_id
+                where m.employee_id = ? and m.status = 'completed'
+                order by r.created_at desc, r.id desc limit 10
+                """, (rs, n) -> new Score(rs.getTimestamp(2).toInstant().atZone(zone).toLocalDate(),
+                rs.getString(1), rs.getBigDecimal(3), rs.getBigDecimal(4)), employeeId);
+    }
+
+    List<Review> reviews(String employee, Instant now) {
+        return jdbc.query("""
+                select b.id, b.name, min(w.review_due_at), sum(case when w.review_due_at <= ? then 1 else 0 end)
+                from wrong_book_entries w join questions q on q.id = w.question_id
+                join question_banks b on b.id = q.question_bank_id
+                join question_versions v on v.question_id = q.id
+                where w.employee_id = ? and w.status = 'cleared' and w.review_due_at is not null
+                  and q.status = 'active' and b.status = 'active' and b.practice_enabled
+                  and v.status = 'active'
+                  and v.version_no = (select max(x.version_no) from question_versions x where x.question_id=q.id)
+                group by b.id, b.name order by min(w.review_due_at), b.id
+                """, (row, n) -> new Review(row.getString(1), row.getString(2),
+                row.getTimestamp(3).toInstant(), row.getInt(4)), Timestamp.from(now), employee);
     }
 
     void scan(String employee, Instant from, Instant to, Consumer<Event> sink) {
@@ -77,13 +110,16 @@ class LearningHistory {
         });
     }
 
-    private void query(String sql, String employee, Instant from, Instant to, String ordering, RowCallbackHandler action) {
+    private void query(String sql, String employee, Instant from, Instant to,
+                       String ordering, RowCallbackHandler action) {
         jdbc.query(connection -> {
             var ps = connection.prepareStatement(sql + (employee == null ? "" : " and s.employee_id = ?") + ordering);
             ps.setTimestamp(1, Timestamp.from(from));
             ps.setTimestamp(2, Timestamp.from(to));
-            if (employee != null) ps.setString(3, employee);
-            ps.setFetchSize(500);
+            if (employee != null) {
+                ps.setString(3, employee);
+            }
+            ps.setFetchSize(FETCH_SIZE);
             return ps;
         }, action);
     }
